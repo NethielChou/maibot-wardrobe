@@ -1,0 +1,174 @@
+<!doctype html><html data-theme="soft"><head><meta charset="utf-8"><meta name="viewport" content="width=760, initial-scale=1.0"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:760px;padding:18px;}
+.card{overflow:hidden;}
+
+/* ── Hero：左右分栏 ── */
+.hero{display:flex;align-items:flex-start;gap:20px;padding:20px 24px 16px;}
+.hero-main{flex:1;min-width:0;}
+.kicker{font-size:11.5px;letter-spacing:.22em;font-weight:800;text-transform:uppercase;}
+.title{font-size:31px;font-weight:800;margin-top:4px;letter-spacing:.02em;}
+.date{font-size:13px;margin-top:5px;font-weight:600;}
+
+/* ── 配色条 ── */
+.palette{flex:none;width:186px;text-align:right;}
+.palette-label{font-size:10.5px;letter-spacing:.18em;font-weight:800;margin-bottom:6px;}
+.palette-bar{display:flex;height:13px;overflow:hidden;}
+.palette-bar i{display:block;height:100%;}
+.palette-words{font-size:10.5px;margin-top:5px;line-height:1.5;font-weight:600;}
+
+/* ── 区块 ── */
+.body{padding:16px 22px 18px;}
+.sec{margin-bottom:15px;}
+.sec:last-child{margin-bottom:0;}
+.sec-h{display:flex;align-items:center;gap:8px;font-size:11.5px;
+       letter-spacing:.16em;font-weight:800;margin-bottom:9px;}
+.sec-h .num{font-variant-numeric:tabular-nums;opacity:.55;font-size:10.5px;}
+
+/* ── L1/L5：Pantone 顶色带大卡 ── */
+.grid-p{display:grid;gap:9px;}
+.grid-p.c1{grid-template-columns:1fr}
+.grid-p.c2{grid-template-columns:1fr 1fr}
+.grid-p.c3{grid-template-columns:1fr 1fr 1fr}
+.grid-p.c4{grid-template-columns:1fr 1fr}
+.pcard{overflow:hidden;position:relative;}
+.pband{height:46px;position:relative;}
+.pchip{position:absolute;right:5px;top:5px;font-size:9.5px;font-weight:800;
+        padding:2px 5px;letter-spacing:.02em;}
+.pmeta{padding:8px 10px 9px;}
+.pname{font-size:16.5px;font-weight:800;line-height:1.25;}
+.pname.is-long{font-size:14.5px;}
+.pslot{font-size:11.5px;margin-top:3px;font-weight:700;opacity:.78;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
+/* ── L2/L3：紧凑横卡 ── */
+.grid-c{display:grid;gap:8px;}
+.grid-c.c1{grid-template-columns:1fr}
+.grid-c.c2{grid-template-columns:1fr 1fr}
+.grid-c.c3{grid-template-columns:1fr 1fr 1fr}
+.grid-c.c4{grid-template-columns:1fr 1fr}
+.ccard{display:flex;align-items:center;gap:10px;padding:8px 10px;min-width:0;}
+.csw{width:28px;height:28px;flex:none;position:relative;overflow:hidden;}
+.cmeta{min-width:0;flex:1;}
+.cname{font-size:14.5px;font-weight:800;line-height:1.25;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cname.is-long{font-size:13px;}
+.cslot{font-size:10.5px;margin-top:2px;font-weight:700;opacity:.72;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
+/* ── L4：左右双栏 ── */
+.dual{display:flex;gap:13px;align-items:flex-start;}
+.dual-l{flex:1.15;min-width:0;}
+.dual-r{flex:1;min-width:0;}
+.dual.full .dual-l,.dual.full .dual-r{flex:1;}
+
+/* 左：分组列表 */
+.alist{}
+.aitem{display:flex;align-items:center;gap:8px;padding:5px 0;min-width:0;}
+.aitem + .aitem{}
+.abar{flex:none;position:relative;overflow:hidden;}
+.awrap{min-width:0;flex:1;}
+.aname{font-size:12.5px;font-weight:700;line-height:1.35;}
+.akind{font-size:10px;font-weight:700;opacity:.6;margin-left:5px;}
+
+/* 右：妆造卡 */
+.styling{padding:10px 12px;}
+.styling + .styling{margin-top:9px;}
+.srow{display:flex;gap:7px;font-size:12px;line-height:1.55;}
+.srow + .srow{margin-top:4px;}
+.sk{flex:none;font-weight:800;letter-spacing:.06em;opacity:.72;}
+.sv{min-width:0;}
+.sdiv{border-top:1px dashed;margin:9px 0;}
+.tags{display:flex;flex-wrap:wrap;gap:6px;}
+.tag{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;
+      padding:4px 9px 4px 6px;}
+.tdot{flex:none;position:relative;overflow:hidden;}
+
+/* ── L5 贴身层计数条 ── */
+.countbar{font-size:12.5px;font-weight:700;padding:10px 13px;}
+.pbrand{position:absolute;left:9px;top:7px;font-size:9.5px;font-weight:800;
+         letter-spacing:.2em;}
+
+/* ── 手记 ── */
+.note{padding:11px 14px;}
+.note-l{font-size:10.5px;letter-spacing:.18em;font-weight:800;margin-bottom:5px;}
+.note-t{font-size:13px;line-height:1.62;font-weight:600;}
+
+/* ── 页脚 ── */
+.foot{display:flex;justify-content:space-between;align-items:center;
+       padding:9px 22px 10px;font-size:11.5px;font-weight:700;}
+
+/* ══════════ 织物材质（零图片、零 blur）══════════ */
+.pband.tex-knit,.csw.tex-knit,.abar.tex-knit{
+  background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.22) 0 2px,transparent 2px 5px),
+                   repeating-linear-gradient(-45deg,rgba(0,0,0,.10) 0 2px,transparent 2px 5px);}
+.pband.tex-plaid,.csw.tex-plaid,.abar.tex-plaid{
+  background-image:repeating-linear-gradient(0deg,rgba(0,0,0,.16) 0 3px,transparent 3px 13px),
+                   repeating-linear-gradient(90deg,rgba(0,0,0,.16) 0 3px,transparent 3px 13px);}
+.pband.tex-stripe,.csw.tex-stripe,.abar.tex-stripe{
+  background-image:repeating-linear-gradient(90deg,rgba(255,255,255,.30) 0 3px,transparent 3px 8px);}
+.pband.tex-denim,.csw.tex-denim,.abar.tex-denim{
+  background-image:repeating-linear-gradient(90deg,rgba(255,255,255,.13) 0 1px,transparent 1px 3px),
+                   linear-gradient(180deg,rgba(255,255,255,.16),rgba(0,0,0,.13));}
+.pband.tex-sheen,.csw.tex-sheen,.abar.tex-sheen{
+  background-image:linear-gradient(135deg,rgba(255,255,255,.52) 0%,transparent 38%,
+                   rgba(0,0,0,.16) 100%);}
+.pband.tex-lace,.csw.tex-lace,.abar.tex-lace{
+  background-image:radial-gradient(circle at 3px 3px,rgba(255,255,255,.55) 1px,transparent 1.4px);
+  background-size:6px 6px;}
+.pband.tex-tech,.csw.tex-tech,.abar.tex-tech{
+  background-image:linear-gradient(160deg,rgba(255,255,255,.46) 0%,transparent 32%),
+                   repeating-linear-gradient(90deg,rgba(0,0,0,.13) 0 1px,transparent 1px 7px);}
+
+body{font-family:"Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;}
+
+body{background:#f2eefb;}
+.card{background:#fffdfb;border-radius:20px;border:1px solid #ece6f6;}
+.hero{background:linear-gradient(135deg,#ffd9e8 0%,#e3dcff 52%,#d6ecff 100%);}
+.kicker{color:#7b5ea7;}
+.title{color:#2f2b3d;}
+.date{color:#5f5878;}
+.palette-label{color:#7b5ea7;}
+.palette-bar{border-radius:7px;}
+.palette-words{color:#5f5878;}
+.body{color:#2f2b3d;}
+.sec-h{color:#7b5ea7;}
+.pcard{background:#fff;border:1px solid #ece6f6;border-radius:14px;}
+.pchip{background:rgba(255,255,255,.94);color:#4a4160;border-radius:6px;}
+.pband{border-radius:12px 12px 0 0;}
+.pslot{color:#5f5878;}
+.pbrand{color:rgba(60,50,80,.62);}
+.ccard{background:#fff;border:1px solid #ece6f6;border-radius:12px;}
+.csw{border-radius:8px;}
+.cslot{color:#5f5878;}
+.aitem{border-bottom:1px solid #f3eefb;}
+.abar{width:9px;height:9px;border-radius:50%;}
+.aname{color:#2f2b3d;}
+.akind{color:#7b5ea7;}
+.styling{background:#fdf4fb;border:1px solid #f0e2f5;border-radius:14px;}
+.sk{color:#7b5ea7;}
+.sv{color:#2f2b3d;}
+.sdiv{border-color:#e8dcf2;}
+.tag{background:#f7f4fc;border:1px solid #ece6f6;border-radius:999px;color:#2f2b3d;}
+.tdot{width:9px;height:9px;border-radius:50%;}
+.countbar{background:#f7f4fc;border:1px dashed #d8ccec;border-radius:12px;color:#5f5878;}
+.note{background:#fdf4fb;border:1px solid #f0e2f5;border-radius:14px;}
+.note-l{color:#7b5ea7;}
+.note-t{color:#2f2b3d;}
+.foot{background:#faf7ff;border-top:1px solid #ece6f6;color:#5f5878;}
+</style></head><body>
+<div class="card">
+  <div class="hero">
+    <div class="hero-main">
+      <div class="kicker">Today&nbsp;·&nbsp;Outfit</div>
+      <div class="title">今日穿搭</div>
+      <div class="date">杭州 · 晴 20°C</div>
+    </div>
+    <div class="palette"><div class="palette-label">PALETTE</div><div class="palette-bar"><i style="background:#f4f4f0;flex:0.2281 1 0"></i><i style="background:#2c3a55;flex:0.2281 1 0"></i><i style="background:#f6e2a8;flex:0.1930 1 0"></i><i style="background:#23232b;flex:0.1404 1 0"></i><i style="background:#f4f4f0;flex:0.1053 1 0"></i><i style="background:#d7dae2;flex:0.0614 1 0"></i><i style="background:#e8eef2;flex:0.0439 1 0"></i></div><div class="palette-words">白 · 藏青 · 奶黄 · 黑</div></div>
+  </div>
+  <div class="body">
+    <div class="sec"><div class="sec-h"><span>主穿搭</span></div><div class="grid-p c3"><div class="pcard"><div class="pband " style="background-color:#f4f4f0"><span class="pchip">白</span></div><div class="pmeta"><div class="pname">白色水手服衬衫</div><div class="pslot">上衣 · 领口别着小别针</div></div></div><div class="pcard"><div class="pband tex-plaid" style="background-color:#2c3a55"><span class="pchip">藏青</span></div><div class="pmeta"><div class="pname">藏青格纹半身裙</div><div class="pslot">下装</div></div></div><div class="pcard"><div class="pband tex-knit" style="background-color:#f6e2a8"><span class="pchip">奶黄</span></div><div class="pmeta"><div class="pname">奶黄色针织开衫</div><div class="pslot">外套</div></div></div></div></div><div class="sec"><div class="sec-h"><span>鞋袜 · 头面</span></div><div class="grid-c c2"><div class="ccard"><div class="csw " style="background-color:#f4f4f0"></div><div class="cmeta"><div class="cname">白色过膝长袜</div><div class="cslot">袜子</div></div></div><div class="ccard"><div class="csw " style="background-color:#23232b"></div><div class="cmeta"><div class="cname">黑色圆头小皮鞋</div><div class="cslot">鞋子</div></div></div></div></div><div class="sec"><div class="sec-h"><span>细节 · 妆造</span></div><div class="dual full"><div class="dual-l"><div class="alist"><div class="aitem"><div class="abar " style="background-color:#d7dae2"></div><div class="awrap"><span class="aname">银色铃铛项圈</span><span class="akind">配饰</span></div></div><div class="aitem"><div class="abar " style="background-color:#e8eef2"></div><div class="awrap"><span class="aname">透明长柄伞</span><span class="akind">随身</span></div></div></div></div></div></div><div class="sec"><div class="sec-h"><span>贴身层</span></div><div class="grid-p c1"><div class="pcard"><span class="pbrand">PRIVATE</span><div class="pband " style="background-color:#f4f4f0"><span class="pchip">白</span></div><div class="pmeta"><div class="pname">白色纯棉内裤</div><div class="pslot">内裤</div></div></div></div></div>
+    <div class="note"><div class="note-l">搭配手记</div><div class="note-t">早晚温差大，套了件开衫</div></div>
+  </div>
+  <div class="foot"><span>麦麦的衣柜</span><span></span></div>
+</div></body></html>
