@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>穿搭记录</title>
+<style>
+  .wb-root{
+    --wb-bg:var(--maibot-background,#f9f9f7);
+    --wb-surface:var(--maibot-surface,#fcfcfb);
+    --wb-fg:var(--maibot-foreground,#0b0b0b);
+    --wb-muted:var(--maibot-muted,#6e6d68);
+    --wb-soft:var(--maibot-soft,#f1f0ec);
+    --wb-border:var(--maibot-border,rgba(11,11,11,.10));
+    --wb-primary:var(--maibot-primary,#2a78d6);
+    --wb-primary-fg:var(--maibot-primary-foreground,#fff);
+    --wb-danger:var(--maibot-danger,#d03b3b);
+    --wb-radius:var(--maibot-radius,12px);
+    --wb-font:var(--maibot-font-body,system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif);
+    --wb-mono:var(--maibot-font-mono,ui-monospace,"JetBrains Mono",Consolas,monospace);
+    font-family:var(--wb-font);color:var(--wb-fg);background:var(--wb-bg);
+    padding:20px 24px 40px;max-width:1080px;margin:0 auto;box-sizing:border-box;
+  }
+  :root.dark .wb-root,html.dark .wb-root{
+    --wb-bg:var(--maibot-background,#0d0d0d);
+    --wb-surface:var(--maibot-surface,#1a1a19);
+    --wb-fg:var(--maibot-foreground,#f0efec);
+    --wb-muted:var(--maibot-muted,#9a9890);
+    --wb-soft:var(--maibot-soft,#252523);
+    --wb-border:var(--maibot-border,rgba(255,255,255,.10));
+  }
+  html,body{margin:0;padding:0;background:var(--maibot-background,#f9f9f7)}
+  html.dark body,:root.dark body{background:var(--maibot-background,#0d0d0d)}
+  .wb-root *{box-sizing:border-box}
+
+  .wb-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;
+    margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--wb-border);flex-wrap:wrap}
+  .wb-brand{display:flex;gap:12px;align-items:center}
+  .wb-logo{width:38px;height:38px;border-radius:10px;background:var(--wb-primary);
+    color:var(--wb-primary-fg);display:flex;align-items:center;justify-content:center;
+    font-weight:800;font-size:17px}
+  .wb-title{margin:0;font-size:20px;font-weight:700}
+  .wb-sub{font-size:12px;color:var(--wb-muted);margin-top:3px}
+  .wb-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .wb-btn{padding:7px 13px;border-radius:var(--wb-radius);border:1px solid var(--wb-border);
+    background:var(--wb-surface);color:var(--wb-fg);font-size:13px;font-weight:500;
+    cursor:pointer;font-family:inherit;transition:.15s}
+  .wb-btn:hover{background:var(--wb-soft)}
+  .wb-btn:disabled{opacity:.45;cursor:not-allowed}
+  .wb-select{padding:7px 11px;border-radius:var(--wb-radius);border:1px solid var(--wb-border);
+    background:var(--wb-surface);color:var(--wb-fg);font-size:13px;font-family:inherit;cursor:pointer}
+
+  .wb-err{display:none;margin-bottom:14px;padding:10px 14px;border-radius:var(--wb-radius);
+    border:1px solid var(--wb-danger);background:color-mix(in srgb,var(--wb-danger) 10%,transparent);
+    font-size:13px}
+  .wb-err.on{display:block}
+  .wb-loading{font-size:13px;color:var(--wb-muted);padding:30px 0;text-align:center}
+  .wb-empty{font-size:13px;color:var(--wb-muted);padding:26px 0;text-align:center}
+
+  .wb-list{display:flex;flex-direction:column;gap:12px}
+  .wb-entry{background:var(--wb-surface);border:1px solid var(--wb-border);
+    border-radius:var(--wb-radius);padding:15px 18px}
+  .wb-entry-hd{display:flex;justify-content:space-between;align-items:baseline;
+    gap:10px;margin-bottom:10px;flex-wrap:wrap}
+  .wb-day{font-family:var(--wb-mono);font-size:15px;font-weight:600}
+  .wb-meta{font-size:11px;color:var(--wb-muted);display:flex;gap:8px;flex-wrap:wrap}
+  .wb-pill{font-size:10px;padding:2px 8px;border-radius:999px;
+    background:var(--wb-soft);color:var(--wb-muted)}
+  .wb-names{font-size:13px;line-height:1.75}
+  .wb-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+  .wb-tag{font-size:11px;padding:3px 9px;border-radius:999px;
+    background:var(--wb-soft);color:var(--wb-muted)}
+  .wb-reason{margin-top:10px;padding:9px 12px;border-radius:9px;
+    background:var(--wb-soft);font-size:12px;line-height:1.65;color:var(--wb-fg)}
+  .wb-hidden{font-size:11px;color:var(--wb-muted);margin-top:7px;font-style:italic}
+</style>
+</head>
+<body>
+<div class="wb-root">
+  <div class="wb-top">
+    <div class="wb-brand">
+      <div class="wb-logo">衣</div>
+      <div>
+        <h1 class="wb-title">穿搭记录</h1>
+        <div class="wb-sub" id="wb-updated">加载中…</div>
+      </div>
+    </div>
+    <div class="wb-actions">
+      <select class="wb-select" id="wb-days">
+        <option value="7">最近 7 天</option>
+        <option value="14" selected>最近 14 天</option>
+        <option value="30">最近 30 天</option>
+        <option value="60">最近 60 天</option>
+      </select>
+      <button class="wb-btn" id="wb-refresh" type="button">刷新</button>
+    </div>
+  </div>
+
+  <div class="wb-err" id="wb-err"></div>
+  <div class="wb-loading" id="wb-loading">正在读取记录…</div>
+  <div class="wb-list" id="wb-list" style="display:none"></div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  function query(name, params) {
+    var m = window.maibot;
+    if (m && typeof m.query === "function") return m.query(name, params || {});
+    return Promise.reject(new Error("页面桥未就绪（请从启动器内打开此页面）"));
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+    });
+  }
+
+  var DECIDE_LABEL = {
+    "self": "自己决定", "admin": "管理员换装", "ai": "对话中换装"
+  };
+  var STYLE_LABEL = {hair:"发型", hair_color:"发色", makeup:"妆容", scent:"香型"};
+
+  function fail(msg) {
+    var el = document.getElementById("wb-err");
+    el.textContent = msg; el.classList.add("on");
+    document.getElementById("wb-loading").style.display = "none";
+  }
+
+  function render(data) {
+    var entries = data.entries || [];
+    var box = document.getElementById("wb-list");
+    document.getElementById("wb-loading").style.display = "none";
+    box.style.display = "";
+    document.getElementById("wb-updated").textContent =
+      "共 " + (data.count|0) + " 天 · 更新于 "
+      + String(data.generated_at || "").replace("T", " ");
+
+    if (!entries.length) {
+      box.innerHTML = '<div class="wb-empty">这段时间还没有穿搭记录<br>在聊天里发「/衣橱」即可生成今天的</div>';
+      return;
+    }
+
+    var html = "";
+    entries.forEach(function(e){
+      html += '<div class="wb-entry">';
+      html += '<div class="wb-entry-hd"><div class="wb-day">' + esc(e.day) + '</div>'
+            + '<div class="wb-meta">'
+            + (e.weather ? '<span class="wb-pill">' + esc(e.weather) + '</span>' : '')
+            + (e.decided_by ? '<span class="wb-pill">'
+               + esc(DECIDE_LABEL[e.decided_by] || e.decided_by) + '</span>' : '')
+            + '</div></div>';
+
+      var names = e.names || [];
+      if (names.length) {
+        html += '<div class="wb-names">' + names.map(esc).join(" · ") + '</div>';
+      } else {
+        html += '<div class="wb-names" style="color:var(--wb-muted)">（没有可展示的单品）</div>';
+      }
+
+      var st = e.styling || {};
+      var keys = Object.keys(st);
+      if (keys.length) {
+        html += '<div class="wb-tags">';
+        keys.forEach(function(k){
+          html += '<span class="wb-tag">' + esc(STYLE_LABEL[k] || k)
+                + '：' + esc(st[k]) + '</span>';
+        });
+        html += '</div>';
+      }
+
+      if (e.reason) {
+        html += '<div class="wb-reason">' + esc(e.reason) + '</div>';
+      }
+      if (e.discreet_hidden > 0) {
+        html += '<div class="wb-hidden">另有 ' + e.discreet_hidden
+              + ' 件贴身层已按设置隐藏</div>';
+      }
+      html += '</div>';
+    });
+    box.innerHTML = html;
+  }
+
+  function load() {
+    var btn = document.getElementById("wb-refresh");
+    var days = parseInt(document.getElementById("wb-days").value, 10) || 14;
+    btn.disabled = true;
+    document.getElementById("wb-err").classList.remove("on");
+    query("history", {days: days}).then(function(res){
+      btn.disabled = false;
+      var payload = res && res.data ? res.data : res;
+      if (!payload || (res && res.success === false)) {
+        fail("读取失败：" + ((res && res.error) || "未知错误"));
+        return;
+      }
+      render(payload);
+    }).catch(function(e){
+      btn.disabled = false;
+      fail("请求异常：" + (e && e.message ? e.message : e));
+    });
+  }
+
+  document.getElementById("wb-refresh").addEventListener("click", load);
+  document.getElementById("wb-days").addEventListener("change", load);
+  load();
+})();
+</script>
+</body>
+</html>

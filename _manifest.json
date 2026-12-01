@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "github.nethielchou.mai-wardrobe",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "plugin_type": "game",
   "name": "麦麦衣橱，换装大作战",
   "description": "给麦麦一座自己的衣柜：她按人设、天气和场合自己决定穿什么、戴什么、带什么，连发型和妆容一起搭；穿过的会记下来，也能自己买新的、丢掉旧的；管理员可以干涉。",

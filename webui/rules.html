@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>穿搭管理</title>
+<style>
+:root{color-scheme:light dark;--paper:var(--maibot-surface,light-dark(#fffaf0,#25302b));--bg:var(--maibot-background,light-dark(#f4eee1,#1a211f));--ink:var(--maibot-text,light-dark(#263d34,#e0e8df));--soft:light-dark(#5e695f,#c2cbbe);--line:light-dark(#d7cbb8,#536158);--green:light-dark(#365c4a,#486c59)}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Microsoft YaHei",sans-serif}main{max-width:920px;padding:24px clamp(14px,4vw,40px);margin:auto}header,nav,.line,.ops{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between}h1,h2,p{margin:0}h1{font:600 34px/1.4 serif}h2{font-size:18px}nav{margin:16px 0;border-bottom:1px solid var(--line);gap:4px}button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;padding:5px 11px;border:1px solid var(--line);border-radius:5px;background:var(--paper)}button:disabled{cursor:wait;opacity:.55}nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:7px 13px}nav [aria-pressed=true]{border-bottom-color:var(--green);font-weight:700}button.primary{color:white;background:var(--green)}button:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ba7237;outline-offset:2px}.panel,.form{border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:17px}.line{justify-content:space-between}.hint,small{color:var(--soft)}ul{padding:0;margin:8px 0 0;list-style:none}li{border-top:1px solid var(--line);padding:13px 0;display:flex;gap:14px;justify-content:space-between;align-items:center}li div:first-child{min-width:0;overflow-wrap:anywhere}.ops{flex-shrink:0}.form{margin-top:12px}.form label{display:grid;margin:8px 0}textarea,select,input{width:100%;border:1px solid var(--line);border-radius:4px;background:var(--bg);padding:7px}textarea{resize:vertical;min-height:74px}.fields{display:flex;gap:18px;flex-wrap:wrap}#status{min-height:1.6em;margin:8px 0}.danger{color:light-dark(#9a432f,#ffa48e)}@media(max-width:480px){li{align-items:flex-start;flex-direction:column}.fields{display:block}h1{font-size:28px}}
+</style></head>
+<body><main><header><h1>穿搭管理</h1><button id="refresh">刷新</button></header>
+<nav aria-label="管理内容"><button id="tab-rules" aria-pressed="true">穿衣要求</button><button id="tab-pending" aria-pressed="false">丢弃审批</button></nav>
+<p id="status" role="status"></p>
+<section id="rules" class="panel"><div class="line"><h2>生效中的要求</h2><button class="primary" id="new" hidden>新增要求</button></div><p class="hint" id="rule-hint"></p><ul id="rules-list"></ul></section>
+<section id="pending" class="panel" hidden><h2>丢弃审批</h2><p class="hint" id="pending-hint"></p><ul id="pending-list"></ul></section>
+<form id="editor" class="form" hidden><h2 id="form-title">新增穿衣要求</h2><label>要求内容<textarea id="instruction" maxlength="500" required></textarea></label>
+<div class="fields"><label>约束类型<select id="strict"><option value="hard">硬要求</option><option value="soft">软建议</option></select></label><label>截止时间（可留空，实例本地时间）<input type="datetime-local" step="1" id="until"></label></div>
+<p class="hint">保存后适用于本实例。今天已有的搭配会在下次生成时更新。</p><div class="ops"><button type="submit" class="primary">保存</button><button id="cancel" type="button">取消</button></div></form>
+</main><script>
+(() => {
+"use strict";
+const box=id=>document.getElementById(id);
+let data=null,editing=null,tab="rules",busy=false,request=0;
+function message(value){box("status").textContent=value}
+function closeForm(){editing=null;box("editor").reset();box("editor").hidden=true}
+function selectTab(value){
+  tab=value;closeForm();
+  for(const key of ["rules","pending"]){
+    box(key).hidden=key!==tab;box("tab-"+key).setAttribute("aria-pressed",String(key===tab));
+  }
+}
+function edit(rule){
+  editing=rule;box("form-title").textContent=rule?"编辑穿衣要求":"新增穿衣要求";
+  box("instruction").value=rule?.instruction||"";box("strict").value=rule?.strict===false?"soft":"hard";
+  box("until").value=rule?.expires_at||"";box("editor").hidden=false;box("instruction").focus();
+}
+function button(label,run){const b=document.createElement("button");b.type="button";b.textContent=label;b.onclick=run;return b}
+function row(list,title,sub,actions){
+  const li=document.createElement("li"),text=document.createElement("div"),name=document.createElement("strong"),meta=document.createElement("small"),ops=document.createElement("div");
+  name.textContent=title;meta.textContent=sub;text.append(name,document.createElement("br"),meta);
+  ops.className="ops";ops.append(...actions);li.append(text,ops);list.append(li);
+}
+function render(){
+  const rules=box("rules-list"),pending=box("pending-list");rules.replaceChildren();pending.replaceChildren();
+  box("new").hidden=!data?.rules_visible;
+  if(!data){closeForm();box("rule-hint").textContent="";box("pending-hint").textContent="";return}
+  if(!data.rules_visible)closeForm();
+  box("rule-hint").textContent=!data.rules_visible?"当前隐私设置隐藏了穿衣要求。":data.rules.length?"本实例换装时使用这些要求。":"还没有持续生效的穿衣要求。";
+  for(const r of data.rules){
+    const expiry=r.expires_at?"截至 "+r.expires_at.replace("T"," "):"长期有效";
+    row(rules,r.instruction,(r.strict?"硬要求":"软建议")+" · "+expiry,[button("编辑",()=>edit(r)),button("删除",()=>write("delete_rule",{id:r.id,expected:r.version}))]);
+  }
+  box("pending-hint").textContent=data.pending.length?"批准后移入归档，可在衣柜恢复。驳回会保留单品。":"当前没有可处理的丢弃申请。";
+  for(const p of data.pending){
+    row(pending,p.item_name,"申请于 "+String(p.created_at).replace("T"," "),[button("批准归档",()=>write("resolve_pending",{request_id:p.id,action:"approve"})),button("驳回",()=>write("resolve_pending",{request_id:p.id,action:"reject"}))]);
+  }
+}
+function unpack(r){
+  if(!r||r.success===false)throw Error(r?.error||"宿主未返回结果");
+  const d=r.data??r;if(d.success===false)throw Error(d.error||"请求失败");return d.data??d;
+}
+async function refresh(){
+  const id=++request;
+  try{const d=unpack(await window.maibot.query("rules",{}));if(id!==request)return;
+    data=d;render();return true;
+  }catch(e){if(id===request){data=null;render();message("读取失败："+e.message)}return false}
+}
+async function write(name,args){
+  if(busy)return;busy=true;const active=document.activeElement;active?.blur();
+  const panel=document.querySelector("main");panel.inert=true;
+  try{
+    const result=unpack(await window.maibot.action(name,args));closeForm();
+    if(await refresh())message(result.message||"已保存");
+  }catch(e){if(await refresh())message(e.message)}finally{panel.inert=false;busy=false}
+}
+box("tab-rules").onclick=()=>selectTab("rules");box("tab-pending").onclick=()=>selectTab("pending");
+box("refresh").onclick=()=>{message("");refresh()};box("new").onclick=()=>edit(null);box("cancel").onclick=closeForm;
+box("editor").onsubmit=e=>{e.preventDefault();const text=box("instruction").value.trim();
+  if(!text){message("请输入穿衣要求");return}
+  const args={instruction:text,strict:box("strict").value==="hard"};
+  if(editing)Object.assign(args,{id:editing.id,expected:editing.version});
+  if(box("until").value)args.expires_at=box("until").value;
+  write("save_rule",args);
+};
+refresh();
+})();
+</script></body></html>

@@ -69,13 +69,21 @@ def main() -> int:
             "onepiece": {"name": "裙", "color": "粉"}, "top": {"name": "T", "color": "白"},
             "bottom": {"name": "裤", "color": "黑"},
         },
-        "只有top": {"top": {"name": "T", "color": "白"}},
-        "只有bottom": {"bottom": {"name": "裤", "color": "黑"}},
     }
     for label, extra in illegal.items():
         o = dict(BASE); o.update(extra)
         r = check(o, weather=None, enforce_weather=False)
         ok(f"非法 {label} 被拒", r.ok is False, f"错误={r.errors}")
+
+    # 每个部位都可穿可不穿（用户明确要求）：只穿上衣或只穿下装都合法。
+    # 注意这里**不叠加 BASE**，否则测的就不是「只有 top」了。
+    for label, only in (
+        ("只有top", {"top": {"name": "T", "color": "白"}}),
+        ("只有bottom", {"bottom": {"name": "裤", "color": "黑"}}),
+        ("完全真空", {}),
+    ):
+        r = check(only, weather=None, enforce_weather=False)
+        ok(f"合法 {label}（部位可空）", r.ok is True, f"{r.errors}")
 
     print()
     print("=" * 70)

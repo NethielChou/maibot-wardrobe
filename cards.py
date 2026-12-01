@@ -45,6 +45,17 @@ COLOR_HEX = {
     "橘": "#f0a04b", "橙": "#f0873c", "樱粉": "#f7c6da", "粉": "#f4a9c4", "红": "#d9534f",
     "酒红": "#8c2f39", "绿": "#7fb069", "墨绿": "#33544a", "紫": "#a98cd6", "浅紫": "#c9b8e8",
     "金": "#d4b03c", "棕": "#8b5e3c", "咖啡": "#6f4e37",
+    # ── 国风／文学化颜色词（模型爱用，必须认得，否则全成灰块）──
+    "月白": "#e8eef0", "素白": "#f2f2ec", "玉白": "#eef0e4", "珍珠白": "#f5f1e6",
+    "墨黑": "#1e1e24", "墨灰": "#4a4c52", "黛色": "#3a3f4b", "黛": "#3a3f4b",
+    "竹青": "#6f8f6a", "青碧": "#5fa8a0", "青玉": "#9dc4b0", "松石绿": "#4a9e8f",
+    "松霜绿": "#8fb39a", "松绿": "#5e8b6a",
+    "烟青": "#718b87", "栗色": "#754a36", "珠白": "#f5f1e6",
+    "浅杏": "#f0d8bd", "杏": "#ecc79f", "藕荷": "#d8c4d8", "藕": "#e3cdd4",
+    "靛蓝": "#3f5a8c", "靛": "#3f5a8c", "群青": "#3b4f9e", "天青": "#a8cfd8",
+    "暗绯": "#a84b52", "绯": "#c95f68", "绛": "#7a2b33", "朱": "#c9433b",
+    "缃": "#e8c25e", "琥珀": "#c98a2e", "茶": "#8a6a4a", "褐": "#6b5340",
+    "檀": "#9c6b4a", "绛紫": "#5d3a5e", "烟": "#8d8f96",
 }
 FALLBACK_COLOR = "#cfcfd8"
 
@@ -91,9 +102,11 @@ def color_of(value: str) -> str:
     text = str(value or "").strip()
     if text in COLOR_HEX:
         return COLOR_HEX[text]
-    for key, hex_value in COLOR_HEX.items():
-        if key and key in text:
-            return hex_value
+    # A compound name leads with its main colour. For overlapping words at
+    # the same position, use the more specific colour (烟青 before 烟).
+    matches = [(text.index(key), -len(key), value) for key, value in COLOR_HEX.items() if key in text]
+    if matches:
+        return min(matches)[2]
     return FALLBACK_COLOR
 
 

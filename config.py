@@ -66,6 +66,15 @@ class WeatherSection(PluginConfigBase):
         description="是否参考天气决定穿搭；关闭后只按季节和人设",
         json_schema_extra={"label": "参考天气"},
     )
+    location_mode: Literal["real", "virtual"] = Field(
+        default="real",
+        description=(
+            "地点模式：real = 查真实天气（下面填城市）；"
+            "virtual = 用你虚构的地点，真实天气接口不参与，"
+            "天气由你下面手工指定（适合异世界/赛博/奇幻人设）"
+        ),
+        json_schema_extra={"label": "地点模式"},
+    )
     city: str = Field(
         default="",
         description=(
@@ -81,6 +90,31 @@ class WeatherSection(PluginConfigBase):
             "留空则用城市自动解析到的时区；「今天」按此时区的日期计算"
         ),
         json_schema_extra={"label": "时区", "placeholder": "Asia/Shanghai"},
+    )
+    virtual_place: str = Field(
+        default="",
+        description=(
+            "【虚拟地点名】仅在「地点模式 = 虚构」时使用。"
+            "如「雾隐谷」「第七区」「星落城」，会写进提示词让麦麦知道自己在哪"
+        ),
+        json_schema_extra={"label": "虚拟地点名", "placeholder": "雾隐谷"},
+    )
+    virtual_weather: str = Field(
+        default="",
+        description=(
+            "【虚拟天气】仅在「地点模式 = 虚构」时使用，自由描述，"
+            "如「常年飘着细雨，空气里有铁锈味」「双月同天，气温骤降」。"
+            "会原样写进提示词，不会被当成真实气象数据校验"
+        ),
+        json_schema_extra={"label": "虚拟天气描述", "placeholder": "常年飘着细雨"},
+    )
+    virtual_season: Literal["auto", "春", "夏", "秋", "冬", "全年温和"] = Field(
+        default="auto",
+        description=(
+            "【虚拟季节】仅虚构模式使用。auto = 按纬度自动推断；"
+            "选了具体季节就固定用它，不再按纬度算"
+        ),
+        json_schema_extra={"label": "虚拟季节"},
     )
     sense: Literal["auto", "human", "mild", "immune"] = Field(
         default="auto",
@@ -128,19 +162,58 @@ class DisplaySection(PluginConfigBase):
     discreet_display: Literal["auto", "always", "count_only", "never"] = Field(
         default="auto",
         description=(
-            "【内衣等贴身层怎么显示】\n"
-            "auto = 私聊显示明细、群聊只说件数（推荐）\n"
-            "always = 任何地方都显示明细\n"
+            "【内衣等贴身层的总开关】这一项决定“允许显示到什么程度”，"
+            "下面两项再按群聊/私聊分别收窄。\n"
+            "auto = 按渠道各自决定（私聊明细、群聊件数）\n"
+            "always = 允许显示明细（还受下面分渠道设置约束）\n"
             "count_only = 任何地方都只说件数\n"
-            "never = 完全隐藏，连件数都不提"
+            "never = 完全隐藏，连件数都不提（最高优先级，下面两项失效）"
         ),
         json_schema_extra={
-            "label": "贴身层显示",
+            "label": "贴身层：总开关",
             "choices_labels": {
-                "auto": "自动（私聊明细 / 群聊件数）",
-                "always": "总是显示明细",
+                "auto": "自动（按下面分渠道）",
+                "always": "允许明细",
                 "count_only": "只说件数",
                 "never": "完全隐藏",
+            },
+        },
+    )
+    discreet_in_group: Literal["follow", "detail", "count", "hidden"] = Field(
+        default="follow",
+        description=(
+            "【群聊里的贴身层】\n"
+            "follow = 跟随总开关（推荐）\n"
+            "detail = 群里也显示明细\n"
+            "count = 群里只说件数\n"
+            "hidden = 群里完全不提"
+        ),
+        json_schema_extra={
+            "label": "群里怎么显示",
+            "choices_labels": {
+                "follow": "跟随总开关",
+                "detail": "显示明细",
+                "count": "只说件数",
+                "hidden": "完全隐藏",
+            },
+        },
+    )
+    discreet_in_private: Literal["follow", "detail", "count", "hidden"] = Field(
+        default="follow",
+        description=(
+            "【私聊里的贴身层】\n"
+            "follow = 跟随总开关（推荐）\n"
+            "detail = 私聊显示明细\n"
+            "count = 私聊只说件数\n"
+            "hidden = 私聊完全不提"
+        ),
+        json_schema_extra={
+            "label": "私聊怎么显示",
+            "choices_labels": {
+                "follow": "跟随总开关",
+                "detail": "显示明细",
+                "count": "只说件数",
+                "hidden": "完全隐藏",
             },
         },
     )
@@ -227,6 +300,16 @@ class GenerationSection(PluginConfigBase):
         default=1,
         description="生成结果不合法（JSON 错/违反硬约束）时重试次数",
         json_schema_extra={"label": "重试次数"},
+    )
+    ai_autonomy: Literal["free", "admin_only"] = Field(
+        default="free",
+        description=(
+            "【麦麦自己换装的权限】麦麦可以在聊天中自己决定换一身。"
+            "free = 群里任何人都能通过对话让她换（默认，推荐：她是人的话本来就会自己换衣服）；"
+            "admin_only = 只有管理员 QQ 号能让她换，其他人只能看。"
+            "注意：这条只管「麦麦自己换」，/衣橱 干涉、丢弃、送衣等管理命令始终要管理员。"
+        ),
+        json_schema_extra={"label": "麦麦自主换装"},
     )
     proactive_push: bool = Field(
         default=False,

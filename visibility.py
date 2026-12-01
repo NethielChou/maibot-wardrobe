@@ -51,6 +51,53 @@ def resolve_mode(mode: DiscreetMode, channel: Channel) -> Literal["off", "count"
     return "off"
 
 
+# 分渠道档位 → 三态；follow 表示跟随总开关（返回 None）
+_PER_CHANNEL: dict[str, Literal["off", "count", "full"] | None] = {
+    "follow": None,
+    "detail": "full",
+    "count": "count",
+    "hidden": "off",
+}
+
+# 三态的宽松程度，用于「只能收窄、不能放宽」的比较
+_RANK: dict[str, int] = {"off": 0, "count": 1, "full": 2}
+
+
+def resolve_mode_scoped(
+    mode: DiscreetMode,
+    channel: Channel,
+    *,
+    group_pref: str = "follow",
+    private_pref: str = "follow",
+) -> Literal["off", "count", "full"]:
+    """总开关 + 分渠道设置 → 最终三态。
+
+    规则（与适配器设置的心智一致）：
+
+    1. **总开关是上界**。``never`` 直接全关，分渠道设置无效。
+    2. **分渠道只能收窄，不能放宽**。比如总开关是 ``count_only``，
+       私聊设成 ``detail`` 也只给件数——不然总开关就形同虚设。
+    3. ``follow`` = 完全跟随总开关在该渠道的默认行为。
+    """
+
+    base = resolve_mode(mode, channel)
+
+    if mode == "never":
+        return "off"
+
+    pref = group_pref if channel == "group" else private_pref
+    if channel == "unknown":
+        # 未知渠道永远最保守，不看分渠道设置
+        return base
+
+    target = _PER_CHANNEL.get(str(pref or "follow"), None)
+    if target is None:
+        return base
+
+    # 只能收窄：取两者中更保守的那个
+    return target if _RANK[target] <= _RANK[base] else base
+
+
 @dataclass
 class ViewOutfit:
     """经过过滤的穿搭投影。**这是唯一允许外传的形态。**"""
@@ -119,6 +166,8 @@ def project(
     mode: DiscreetMode = "auto",
     channel: Channel = "unknown",
     styling: dict[str, str] | None = None,
+    group_pref: str = "follow",
+    private_pref: str = "follow",
 ) -> ViewOutfit:
     """把完整穿搭投影成可展示形态。所有出口都必须调用它。
 
@@ -140,7 +189,9 @@ def project(
     而放过 ``reason`` 等于门口锁了、窗户大开。
     """
 
-    effective = resolve_mode(mode, channel)
+    effective = resolve_mode_scoped(
+        mode, channel, group_pref=group_pref, private_pref=private_pref
+    )
 
     discreet: list[dict[str, Any]] = []
     discreet_names: set[str] = set()

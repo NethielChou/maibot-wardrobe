@@ -68,6 +68,8 @@ PROMPT_TEMPLATE = """你在扮演「{nickname}」，要决定今天穿什么。
 {sense_block}
 ## 今天的环境
 {weather}
+{world_block}
+{exposure_block}
 {override_block}
 
 ## 你衣柜里最近穿过的（可以参考以保持风格，但不必拘泥）
@@ -77,10 +79,20 @@ PROMPT_TEMPLATE = """你在扮演「{nickname}」，要决定今天穿什么。
 按你自己的性格、今天的环境、以及下面这些现实约束，决定今天穿什么、带什么。
 
 硬性要求（必须满足，否则要重来）：
-1. 主穿搭三选一：`top`+`bottom`（上衣配下装）、`onepiece`（一件式）、`set`（套装）。三者不能同时出现。
+1. 主穿搭三选一：`top`+`bottom`（上衣配下装）、`onepiece`（一件式）、`set`（套装）。
+   三者不能同时出现；也可以都不要（见第 3 条）。
 2. 上面三种都可以再叠一件 `outer`（外套）。
-3. 必须有 `panties` 和 `shoes`。
+3. **每个部位都可以穿，也都可以不穿**，包括**完全什么都不穿**。
+   只穿上衣、只穿裙子、只穿袜子、只穿贴身层、甚至一件都不穿，全都合法——
+   人（或能量体、小动物、机器人）在家里的状态本来就可能这样。
+   不要因为「空着不好看」就硬加东西；也不要因为「应该穿点什么」而违背情境。
 4. 每件都要有 `name`（中文名字）和 `color`（颜色，用常见颜色词）。
+   想出新衣物时，在品名里写出它实际是什么，例如「星汐·流苏背心」；保留你自己的取名风格。
+   再次穿已有单品时，沿用衣柜里的原名和部位。
+   新衣的具体信息可放进现有的 detail。袜子写实际袜口位置或是否连裤、吊带，
+   鞋子写鞋型、鞋跟、鞋头等能看出的结构，衣裙写剪裁、主要面料或长度。
+   如「袜口到小腿中部，绢丝罗纹」「平底布鞋，鞋头上翘，鞋面绣花」。
+   细节只描述这件物品。写不准的特征可以留空，再穿旧物时沿用已知事实。
 5. 天气参考：{weather_rules}
 6. 你可以"穿"衣柜里已有的，也可以新想一件（等于买了新衣服），都行。
 7. **别连着穿同一套**：如果上面列出的最近穿着里有和今天相似的，至少换掉一半单品。
@@ -121,7 +133,7 @@ PROMPT_TEMPLATE = """你在扮演「{nickname}」，要决定今天穿什么。
   "reason": "用第一人称说一句今天为什么这么穿，不超过 60 字"
 }}
 
-`detail` 是可选的小细节（口袋里的东西、别针、卷袖子之类），没有就省略这个字段。
+`detail` 是可选的本品描述（如袜长、领型、面料、纹样、鞋底或卷起的袖口），没有就省略这个字段。
 `wig` / `eyewear` / `implant` / `cosmetics` / `perfume` / `intimate` /
 `jewelry` / `accessory` / `prop` / `styling` 都是**选填**，不需要就整块省略。
 `implant` 只在非人类/赛博/奇幻人设下才可能出现，普通人类日常不要写。
@@ -176,6 +188,8 @@ def build_prompt(
     recent_items: list[str],
     overrides: list[str],
     sense: Any = None,
+    world_block: str = "",
+    exposure_block: str = "",
 ) -> str:
     """组装生成提示词。"""
 
@@ -197,6 +211,8 @@ def build_prompt(
         nickname=nickname or "麦麦",
         persona=(persona or "一个普通的聊天机器人，没有什么特别的性格。").strip(),
         weather=weather.as_prompt(sense) if weather is not None else "天气未知",
+        world_block=world_block,
+        exposure_block=exposure_block,
         sense_block=sense_block,
         override_block=override_block,
         recent_items=recent_block,
@@ -256,6 +272,9 @@ async def generate(
     recent_items: list[str],
     overrides: list[str],
     sense: Any = None,
+    world_block: str = "",
+    strict_overrides: list[str] | None = None,
+    exposure_block: str = "",
 ) -> GenerationResult:
     """调模型生成穿搭，带一次重试与降级。"""
 
@@ -275,6 +294,8 @@ async def generate(
         prompt = build_prompt(
             nickname=nickname, persona=persona, weather=weather,
             recent_items=recent_items, overrides=overrides, sense=sense,
+            world_block=world_block,
+            exposure_block=exposure_block,
         )
         if feedback:
             prompt = prompt + "\n\n## 上一版的问题（必须修正）\n" + feedback
@@ -304,6 +325,15 @@ async def generate(
         check_result = decision.check(
             normalized["outfit"], weather=weather, enforce_weather=enforce_weather,
         )
+        # 硬约束级别的干涉（管理员下达）必须真的被满足，否则打回重来。
+        # 软干涉只进提示词，模型可以不听。
+        if strict_overrides:
+            failed = decision.check_strict_overrides(
+                normalized["outfit"], strict_overrides,
+            )
+            if failed:
+                check_result.ok = False
+                check_result.errors.extend(failed)
         if not check_result.ok:
             errors.append(f"第{attempt}次违反约束：{check_result.feedback()}")
             feedback = decision.describe_check(check_result)

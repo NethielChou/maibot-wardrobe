@@ -128,15 +128,18 @@ def test_decision() -> None:
     check_item("合法基础穿搭通过", ok.ok, ok.feedback())
 
     no_bottom = {k: v for k, v in base.items() if k != "bottom"}
-    check_item("缺下装（主穿搭不成立）被拦",
-               not check(no_bottom, weather=w_fine).ok)
+    # 每个部位都可穿可不穿（用户明确要求），只穿上衣合法
+    check_item("缺下装仍合法（部位可空）",
+               check(no_bottom, weather=w_fine).ok)
 
     both = dict(base)
     both["onepiece"] = {"name": "浅蓝连衣裙", "color": "浅蓝"}
     check_item("全身装与上下装并存被拦", not check(both, weather=w_fine).ok)
 
     no_shoes = {k: v for k, v in base.items() if k != "shoes"}
-    check_item("缺鞋被拦", not check(no_shoes, weather=w_fine).ok)
+    # 鞋也可不穿（在家歇着、能量体、小动物都没有鞋的概念）
+    check_item("缺鞋仍合法（部位可空）",
+               check(no_shoes, weather=w_fine).ok)
 
     check_item("0°C 无外套被拦", not check(base, weather=w_cold).ok)
     cold_ok = dict(base)
@@ -157,7 +160,11 @@ def test_decision() -> None:
     # normalize
     norm = normalize({"outfit": base, "reason": "测试"})
     check_item("normalize 保留 reason", norm is not None and norm["reason"] == "测试")
-    check_item("normalize 拒绝空输入", normalize({}) is None)
+    # 允许完全真空：outfit 为空对象也是合法的一次生成
+    empty_norm = normalize({"outfit": {}, "reason": "今天什么都不穿"})
+    check_item("normalize 接受空 outfit（完全真空）",
+               empty_norm is not None and empty_norm["outfit"] == {})
+    check_item("normalize 仍拒绝非 dict", normalize("不是字典") is None)
     check_item("normalize 接受扁平结构", normalize(base) is not None)
 
 
@@ -186,8 +193,13 @@ def test_parse() -> None:
     check_item("response 为空拒绝", parse_response({"success": True, "response": ""})[0] is None)
     check_item("非 JSON 拒绝", parse_response({"success": True, "response": "我觉得挺好"})[0] is None)
     check_item("非 dict 返回拒绝", parse_response("some string")[0] is None)
-    check_item("无 outfit 拒绝",
-               parse_response({"success": True, "response": '{"reason":"没有衣服"}'})[0] is None)
+    # 只有 reason 没有 outfit：视为「今天不穿」的合法表达（每个部位都可空）
+    no_outfit = parse_response({"success": True, "response": '{"reason":"没有衣服"}'})[0]
+    check_item("只有 reason 也算有效（今天不穿）",
+               no_outfit is not None and no_outfit["outfit"] == {})
+    # 真正什么都没有才拒绝
+    check_item("空 JSON 拒绝",
+               parse_response({"success": True, "response": '{}'})[0] is None)
 
 
 # ────────── 4. 隐私投影 ──────────
@@ -313,11 +325,18 @@ def test_season_by_latitude() -> None:
     check_item("赤道附近 = 全年温和", season_of(dec, latitude=1) == "全年温和",
                season_of(dec, latitude=1))
 
-    nov = date.today()
-    check_item("北半球 11 月 = 秋", season_of(nov, latitude=30) == "秋",
-               season_of(nov, latitude=30))
-    check_item("南半球 11 月 = 春", season_of(nov, latitude=-33) == "春",
-               season_of(nov, latitude=-33))
+    # 季节断言按月份取，不写死某一天——否则跨月就失效。
+    # 北半球气候学季节：3-5 春 / 6-8 夏 / 9-11 秋 / 12-2 冬
+    _north = {3: "春", 4: "春", 5: "春", 6: "夏", 7: "夏", 8: "夏",
+              9: "秋", 10: "秋", 11: "秋", 12: "冬", 1: "冬", 2: "冬"}
+    # 南半球整体错半年
+    _south = {3: "秋", 4: "秋", 5: "秋", 6: "冬", 7: "冬", 8: "冬",
+              9: "春", 10: "春", 11: "春", 12: "夏", 1: "夏", 2: "夏"}
+    for _m, _want in _north.items():
+        check_item(f"北半球 {_m} 月 = {_want}",
+                   season_of(date(2026, _m, 15)) == _want)
+        check_item(f"南半球 {_m} 月 = {_south[_m]}",
+                   season_of(date(2026, _m, 15), latitude=-33) == _south[_m])
 
     jun = date(2026, 6, 15)
     check_item("北半球 6 月 = 夏", season_of(jun, latitude=30) == "夏")

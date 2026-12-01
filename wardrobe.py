@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -35,7 +36,9 @@ CREATE TABLE IF NOT EXISTS items (
     signature    INTEGER NOT NULL DEFAULT 0,
     source       TEXT NOT NULL DEFAULT 'worn',
     is_discreet  INTEGER NOT NULL DEFAULT 0,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    collected_at TEXT NOT NULL DEFAULT '',
+    archived     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_items_slot ON items(slot);
 CREATE INDEX IF NOT EXISTS idx_items_last_worn ON items(last_worn);
@@ -55,7 +58,8 @@ CREATE TABLE IF NOT EXISTS overrides (
     instruction  TEXT NOT NULL,
     expires_at   TEXT,
     created_by   TEXT NOT NULL,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    strict       INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS pending_discard (
@@ -71,6 +75,46 @@ CREATE TABLE IF NOT EXISTS meta (
     value        TEXT NOT NULL
 );
 """
+
+
+def _ensure_item_columns(conn: sqlite3.Connection) -> None:
+    """老库补 collected_at / archived 两列。"""
+
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(items)").fetchall()}
+    except sqlite3.Error:
+        return
+    for name, ddl in (
+        ("collected_at", "ALTER TABLE items ADD COLUMN collected_at TEXT NOT NULL DEFAULT ''"),
+        ("archived", "ALTER TABLE items ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if cols and name not in cols:
+            try:
+                conn.execute(ddl)
+                conn.commit()
+            except sqlite3.Error:
+                pass
+
+
+def _ensure_override_columns(conn: sqlite3.Connection) -> None:
+    """老库补 strict 列（SQLite 不支持 IF NOT EXISTS 加列，只能先查）。
+
+    旧版本的 overrides 表没有 strict 列；读之前必须先补齐，
+    否则会因 ``no such column`` 直接抛错。
+    """
+
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(overrides)").fetchall()}
+    except sqlite3.Error:
+        return
+    if cols and "strict" not in cols:
+        try:
+            conn.execute(
+                "ALTER TABLE overrides ADD COLUMN strict INTEGER NOT NULL DEFAULT 0"
+            )
+            conn.commit()
+        except sqlite3.Error:
+            pass
 
 
 def _now() -> str:
@@ -97,6 +141,8 @@ class Item:
     source: str = "worn"          # worn / given / bought
     is_discreet: int = 0
     created_at: str = ""
+    collected_at: str = ""        # 收下/首次入库日期
+    archived: int = 0             # 1 = 已归档（移出日常衣柜，可恢复）
 
 
 @dataclass
@@ -149,11 +195,15 @@ class Ledger:
 
     @staticmethod
     def _row_to_item(row: sqlite3.Row) -> Item:
+        # 老库可能没有新列，用 keys() 判断后取默认值
+        keys = set(row.keys())
         return Item(
             id=row["id"], name=row["name"], slot=row["slot"], color=row["color"],
             detail=row["detail"], first_worn=row["first_worn"], last_worn=row["last_worn"],
             wear_count=row["wear_count"], signature=row["signature"],
             source=row["source"], is_discreet=row["is_discreet"], created_at=row["created_at"],
+            collected_at=(row["collected_at"] if "collected_at" in keys else "") or "",
+            archived=int(row["archived"]) if "archived" in keys else 0,
         )
 
     def upsert_item(
@@ -166,20 +216,32 @@ class Ledger:
         detail: str = "",
         source: str = "worn",
         is_discreet: bool = False,
+        initial_wear: int | None = None,
     ) -> None:
-        """穿了一件：没有就新建，有就更新穿着次数与日期。"""
+        """穿了一件：没有就新建，有就更新穿着次数与日期。
+
+        Args:
+            initial_wear: 新建时的初始穿着次数。``None`` 表示按来源推断：
+                ``given``（收下的礼物）**记 0 次**——收到礼物本身不是"穿过"；
+                其它来源记 1 次。
+        """
 
         now = _now()
         today = _today()
         with self._tx() as conn:
             row = conn.execute("SELECT id FROM items WHERE id = ?", (item_id,)).fetchone()
             if row is None:
+                if initial_wear is None:
+                    # 收下的礼物记 0 次：还没实际穿过
+                    initial_wear = 0 if source == "given" else 1
+                _ensure_item_columns(conn)
                 conn.execute(
                     "INSERT INTO items (id, name, slot, color, detail, first_worn, last_worn,"
-                    " wear_count, signature, source, is_discreet, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)",
+                    " wear_count, signature, source, is_discreet, created_at,"
+                    " collected_at, archived)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0)",
                     (item_id, name, slot, color, detail, today, today,
-                     source, 1 if is_discreet else 0, now),
+                     int(initial_wear), source, 1 if is_discreet else 0, now, today),
                 )
             else:
                 conn.execute(
@@ -218,6 +280,95 @@ class Ledger:
         with self._tx() as conn:
             conn.execute("UPDATE items SET signature = ? WHERE id = ?",
                          (1 if flag else 0, item_id))
+
+    def set_archived(self, item_id: str, archived: bool = True) -> bool:
+        """把单件移入/移出归档。归档品不再进排行榜与日常列表，但可恢复。"""
+
+        _ensure_item_columns(self._conn)
+        with self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE items SET archived = ? WHERE id = ?",
+                (1 if archived else 0, item_id),
+            )
+            return cur.rowcount > 0
+
+    def list_archived(self) -> list[Item]:
+        """已归档的单品。"""
+
+        _ensure_item_columns(self._conn)
+        rows = self._conn.execute(
+            "SELECT * FROM items WHERE archived = 1 ORDER BY last_worn DESC"
+        ).fetchall()
+        return [self._row_to_item(r) for r in rows]
+
+    def list_active(self, *, slot: str = "") -> list[Item]:
+        """在柜单品（排除归档）。"""
+
+        _ensure_item_columns(self._conn)
+        if slot:
+            rows = self._conn.execute(
+                "SELECT * FROM items WHERE archived = 0 AND slot = ?"
+                " ORDER BY wear_count DESC, last_worn DESC",
+                (slot,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM items WHERE archived = 0"
+                " ORDER BY slot, wear_count DESC, last_worn DESC"
+            ).fetchall()
+        return [self._row_to_item(r) for r in rows]
+
+    def count_archived(self) -> int:
+        _ensure_item_columns(self._conn)
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM items WHERE archived = 1"
+        ).fetchone()
+        return int(row["n"] if row else 0)
+
+    def outfits_using(self, item_name: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """哪些日期的穿搭用过这个品名的单品。
+
+        设计单要求：动一件衣服之前，主人要知道它正被哪些搭配使用。
+        名字是唯一跨 ``outfits.payload`` 与 ``items`` 的连接键
+        （payload 里存的是快照，不含 item_id），所以按名字匹配。
+
+        只扫最近的若干条，避免全表 JSON 解析。
+        """
+
+        target = str(item_name or "").strip()
+        if not target:
+            return []
+        rows = self._conn.execute(
+            "SELECT date, payload, weather, decided_by FROM outfits"
+            " ORDER BY date DESC LIMIT 200"
+        ).fetchall()
+        hits: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except (ValueError, TypeError):
+                continue
+            outfit = payload.get("outfit") or {}
+            found_slot = ""
+            for slot, value in outfit.items():
+                entries = value if isinstance(value, list) else [value]
+                for entry in entries:
+                    if isinstance(entry, dict) and str(entry.get("name") or "").strip() == target:
+                        found_slot = slot
+                        break
+                if found_slot:
+                    break
+            if found_slot:
+                hits.append({
+                    "date": str(row["date"]),
+                    "slot": found_slot,
+                    "weather": str(row["weather"] or ""),
+                    "decided_by": str(row["decided_by"] or ""),
+                    "reason": str(payload.get("reason") or ""),
+                })
+                if len(hits) >= limit:
+                    break
+        return hits
 
     def recent_names(self, limit: int = 40) -> list[str]:
         """最近穿过的单品名（喂给生成提示词，保持风格连续）。"""
@@ -278,6 +429,18 @@ class Ledger:
         return Outfit(date=row["date"], payload=payload, weather=row["weather"],
                       decided_by=row["decided_by"], created_at=row["created_at"])
 
+    def clear_outfit(self, day: str = "") -> bool:
+        """删除某天的穿搭记录，让下次读取时重新生成。
+
+        用于「管理员改了干涉要求」这种场景：旧穿搭已不符合新要求，
+        继续缓存着会让用户以为干涉没生效。
+        """
+
+        target = day or _today()
+        with self._tx() as conn:
+            cur = conn.execute("DELETE FROM outfits WHERE date = ?", (target,))
+            return cur.rowcount > 0
+
     def save_outfit(self, *, day: str, payload: dict[str, Any], weather: str,
                     decided_by: str = "self") -> None:
         with self._tx() as conn:
@@ -304,26 +467,126 @@ class Ledger:
     # ────────── 干涉 ──────────
 
     def add_override(self, *, instruction: str, created_by: str,
-                     scope: str = "global", target: str = "", days: int = 0) -> int:
+                     scope: str = "global", target: str = "", days: int = 0,
+                     strict: bool = False) -> int:
+        """新增一条干涉。
+
+        Args:
+            strict: True = 硬约束（管理员下达，生成时强制校验）；
+                    False = 软建议（只是提示词里的参考）。
+        """
+
         expires = (datetime.now() + timedelta(days=days)).isoformat(timespec="seconds") if days > 0 else None
         with self._tx() as conn:
+            _ensure_override_columns(conn)
             cur = conn.execute(
-                "INSERT INTO overrides (scope, target, instruction, expires_at, created_by, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (scope, target, instruction, expires, created_by, _now()),
+                "INSERT INTO overrides (scope, target, instruction, expires_at,"
+                " created_by, created_at, strict)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (scope, target, instruction, expires, created_by, _now(), 1 if strict else 0),
             )
             return int(cur.lastrowid or 0)
 
     def active_overrides(self) -> list[str]:
-        """当前生效的干涉指令。"""
+        """当前生效的干涉指令（只要文本，供提示词用）。"""
+
+        return [o["instruction"] for o in self.active_override_rows()]
+
+    def active_override_rows(self) -> list[dict[str, Any]]:
+        """当前生效的干涉（带 strict 标记）。"""
 
         now = _now()
+        _ensure_override_columns(self._conn)
         rows = self._conn.execute(
-            "SELECT instruction, expires_at FROM overrides WHERE expires_at IS NULL OR expires_at > ?"
-            " ORDER BY id DESC",
+            "SELECT instruction, expires_at, strict FROM overrides"
+            " WHERE expires_at IS NULL OR expires_at > ? ORDER BY id DESC",
             (now,),
         ).fetchall()
-        return [r["instruction"] for r in rows]
+        return [
+            {
+                "instruction": str(r["instruction"]),
+                "strict": bool(r["strict"]),
+            }
+            for r in rows
+        ]
+
+    def strict_overrides(self) -> list[str]:
+        """只返回**硬约束**级别的干涉，用于生成时强制校验。"""
+
+        return [o["instruction"] for o in self.active_override_rows() if o["strict"]]
+
+    @staticmethod
+    def _desk_rule(row: sqlite3.Row) -> dict[str, Any]:
+        rule = dict(row)
+        rule["strict"] = bool(rule["strict"])
+        rule["version"] = hashlib.sha256(json.dumps(rule, sort_keys=True).encode()).hexdigest()
+        return rule
+
+    def desk_rules(self) -> list[dict[str, Any]]:
+        _ensure_override_columns(self._conn)
+        rows = self._conn.execute(
+            "SELECT id, instruction, strict, expires_at FROM overrides "
+            "WHERE expires_at IS NULL OR expires_at > ? ORDER BY id DESC", (_now(),)
+        )
+        return [self._desk_rule(row) for row in rows]
+
+    def change_rule(self, rule_id: int, expected: str, content: tuple[str, bool, str | None] | None) -> None:
+        """Compare against what the operator saw and invalidate today's outfit in the same transaction."""
+        _ensure_override_columns(self._conn)
+        with self._tx() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if rule_id:
+                row = conn.execute(
+                    "SELECT id, instruction, strict, expires_at FROM overrides WHERE id=? "
+                    "AND (expires_at IS NULL OR expires_at > ?)", (rule_id, _now())
+                ).fetchone()
+                if row is None or self._desk_rule(row)["version"] != expected:
+                    raise ValueError("要求已变更或已失效，请刷新后再操作")
+            if content is None:
+                if rule_id < 1:
+                    raise ValueError("请选择要删除的要求")
+                conn.execute("DELETE FROM overrides WHERE id=?", (rule_id,))
+            else:
+                instruction, strict, until = content
+                if until and until <= _now():
+                    raise ValueError("截止时间须晚于当前时间")
+                if rule_id:
+                    if (row["instruction"], bool(row["strict"]), row["expires_at"]) == content:
+                        return
+                    conn.execute("UPDATE overrides SET instruction=?, strict=?, expires_at=? WHERE id=?",
+                                 (instruction, int(strict), until, rule_id))
+                else:
+                    if conn.execute("SELECT id FROM overrides WHERE scope='global' AND target='' "
+                                    "AND instruction=? AND strict=? AND expires_at IS ?",
+                                    (instruction, int(strict), until)).fetchone():
+                        return
+                    conn.execute("INSERT INTO overrides(scope,target,instruction,strict,expires_at,created_by,created_at) "
+                                 "VALUES('global','',?,?,?,'webui',?)", (instruction, int(strict), until, _now()))
+            conn.execute("DELETE FROM outfits WHERE date=?", (_today(),))
+
+    def desk_pending(self, hidden_slots: tuple[str, ...]) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT p.id,p.item_id,i.name AS item_name,p.created_at,i.slot "
+            "FROM pending_discard p JOIN items i ON i.id=p.item_id ORDER BY p.id"
+        )
+        return [dict(row) for row in rows if row["slot"] not in hidden_slots]
+
+    def decide_pending(self, request_id: int, approve: bool, hidden_slots: tuple[str, ...]) -> dict[str, str]:
+        """Recheck visibility and protection under the same write lock as the decision."""
+        _ensure_item_columns(self._conn)
+        with self._tx() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT p.item_id,i.slot,i.name FROM pending_discard p JOIN items i "
+                               "ON i.id=p.item_id WHERE p.id=?", (request_id,)).fetchone()
+            if row is None or row["slot"] in hidden_slots:
+                raise ValueError("申请不可用或已处理")
+            if approve:
+                locked = conn.execute("SELECT value FROM meta WHERE key='locked_ids'").fetchone()
+                if locked and row["item_id"] in locked[0].split(","):
+                    raise ValueError("这件单品已锁定，请先解锁")
+                conn.execute("UPDATE items SET archived=1 WHERE id=?", (row["item_id"],))
+            conn.execute("DELETE FROM pending_discard WHERE id=?", (request_id,))
+            return {"item_id": row["item_id"], "item_name": row["name"]}
 
     def clear_overrides(self) -> int:
         with self._tx() as conn:

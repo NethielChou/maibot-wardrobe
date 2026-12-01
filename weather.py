@@ -190,10 +190,43 @@ def season_of(day: date | None = None, latitude: float = 30.0) -> str:
 
 # ══════════════════ 天气 ══════════════════
 
+# 需要补「季」字的季节名
+_SEASON_WITH_SUFFIX = frozenset({"春", "夏", "秋", "冬"})
+
+
+def season_label(season: str) -> str:
+    """把季节名补成可读标签，避免「四季季」这种重复。
+
+    - 空 / 四季 / 全年温和 → 原样返回（不加「季」）
+    - 春夏秋冬 → 后面补「季」
+    - 其它（人设自定义的季节名）→ 原样返回，不擅自加字
+    """
+
+    text = str(season or "").strip()
+    if not text:
+        return ""
+    if text in _SEASON_WITH_SUFFIX:
+        return f"{text}季"
+    return text
+
+
+def temp_range_text(low: float, high: float) -> str:
+    """温度区间文本；上下限相同时只显示一个数，避免「-4.4~-4.4°C」。"""
+
+    if abs(float(high) - float(low)) < 0.05:
+        return f"{float(low):g}°C"
+    return f"{float(low):g}~{float(high):g}°C"
+
 
 @dataclass
 class Weather:
-    """当日天气快照（含当地时区信息）。"""
+    """当日天气快照（含当地时区信息）。
+
+    ``virtual`` 为真时表示这是**虚构地点的手工天气**：不走真实气象接口，
+    也不参与「冷/热/雨」这类基于数值的硬约束推断——因为那些阈值对
+    「常年飘着细雨」「双月同天」这种描述没有意义。虚拟天气只作为
+    自然语言写进提示词，让麦麦自己判断怎么穿。
+    """
 
     city: str = ""
     temp_now: float = 20.0
@@ -206,58 +239,98 @@ class Weather:
     latitude: float = 30.0
     available: bool = True
     note: str = ""
+    # ── 虚拟地点 ──
+    virtual: bool = False
+    virtual_text: str = ""      # 用户手写的天气描述
+    place: str = ""             # 虚拟地点名（如「雾隐谷」）
 
     @property
     def rain(self) -> bool:
+        # 虚拟天气不做数值推断，交给描述本身
+        if self.virtual:
+            return False
         return self.precip_prob >= 40 or self.code in _RAIN_CODES
 
     @property
     def snow(self) -> bool:
+        if self.virtual:
+            return False
         return self.code in _SNOW_CODES
 
     @property
     def sunny(self) -> bool:
+        if self.virtual:
+            return False
         return self.code in {0, 1}
 
     @property
     def cold(self) -> bool:
+        if self.virtual:
+            return False
         return self.temp_now <= 10
 
     @property
     def hot(self) -> bool:
+        if self.virtual:
+            return False
         return self.temp_now >= 26
 
     @property
     def big_swing(self) -> bool:
+        if self.virtual:
+            return False
         return (self.temp_max - self.temp_min) >= 8
 
     @property
     def label(self) -> str:
+        if self.virtual:
+            return self.virtual_text or "天候未定"
         if not self.available:
             return self.note or "天气暂不可用"
         return f"{_WMO.get(self.code, '未知天候')} {self.temp_now:g}°C"
 
     def as_text(self) -> str:
+        if self.virtual:
+            place = self.place or self.city or "某处"
+            bits = [place, self.virtual_text or "天候未定"]
+            season_text = season_label(self.season)
+            if season_text and season_text != "四季":
+                bits.append(season_text)
+            return "·".join(b for b in bits if b)
         if not self.available:
             return f"{self.city or '当地'}·{self.note}"
-        return (f"{self.city}·{self.label}·{self.temp_min:g}~{self.temp_max:g}°C"
-                f"·{self.season}季")
+        return (f"{self.city}·{self.label}·{temp_range_text(self.temp_min, self.temp_max)}"
+                f"·{season_label(self.season)}")
 
     def as_prompt(self, sense: SenseProfile | None = None) -> str:
         """喂给生成提示词的天气描述；按敏感度裁剪。"""
 
         profile = sense or SENSE_PROFILES["human"]
+
+        # ── 虚拟地点：把用户写的情境原样交代，让模型自己发挥 ──
+        if self.virtual:
+            place = self.place or self.city or "某处"
+            desc = self.virtual_text or "天候未定"
+            season_text = season_label(self.season)
+            tail = f"（这是{place}，{season_text}）" if season_text else f"（这是{place}）"
+            if not profile.use_weather_prompt:
+                return (f"你在{place}，当地{desc}。你不太受天气影响，"
+                        "按自己的性子穿就好。" + tail)
+            return (f"你在{place}。当地的天候：{desc}。{tail}"
+                    "请结合这个环境决定穿什么——"
+                    "虚构世界的天气可以有它自己的逻辑，不必套用现实常识。")
+
         if not profile.use_weather_prompt:
             return ("你不太受天气影响，天气只作参考，不必因为冷热雨雪改变穿衣。"
-                    + (f"（当地是{self.season}，{_WMO.get(self.code, '')}）"
+                    + (f"（当地是{season_label(self.season)}，{_WMO.get(self.code, '')}）"
                        if self.available else ""))
 
         if not self.available:
             return f"天气数据暂时取不到，按{self.season}的一般天气考虑。"
 
         bits = [f"地点{self.city}", f"现在{self.temp_now:g}°C",
-                f"全天{self.temp_min:g}~{self.temp_max:g}°C", _WMO.get(self.code, ""),
-                f"{self.season}"]
+                f"全天{temp_range_text(self.temp_min, self.temp_max)}",
+                _WMO.get(self.code, ""), season_label(self.season)]
         if self.precip_prob:
             bits.append(f"降水概率{self.precip_prob}%")
         if self.rain:

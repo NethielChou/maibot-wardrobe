@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>衣橱总览</title>
+<style>
+  .wb-root{
+    --wb-bg:var(--maibot-background,#f9f9f7);
+    --wb-surface:var(--maibot-surface,#fcfcfb);
+    --wb-fg:var(--maibot-foreground,#0b0b0b);
+    --wb-muted:var(--maibot-muted,#6e6d68);
+    --wb-soft:var(--maibot-soft,#f1f0ec);
+    --wb-border:var(--maibot-border,rgba(11,11,11,.10));
+    --wb-primary:var(--maibot-primary,#2a78d6);
+    --wb-primary-fg:var(--maibot-primary-foreground,#fff);
+    --wb-danger:var(--maibot-danger,#d03b3b);
+    --wb-radius:var(--maibot-radius,12px);
+    --wb-font:var(--maibot-font-body,system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif);
+    --wb-mono:var(--maibot-font-mono,ui-monospace,"JetBrains Mono",Consolas,monospace);
+    --wb-good:#0ca30c;--wb-warn:#fab219;
+    font-family:var(--wb-font);color:var(--wb-fg);background:var(--wb-bg);
+    padding:20px 24px 40px;max-width:1280px;margin:0 auto;box-sizing:border-box;
+  }
+  :root.dark .wb-root,html.dark .wb-root{
+    --wb-bg:var(--maibot-background,#0d0d0d);
+    --wb-surface:var(--maibot-surface,#1a1a19);
+    --wb-fg:var(--maibot-foreground,#f0efec);
+    --wb-muted:var(--maibot-muted,#9a9890);
+    --wb-soft:var(--maibot-soft,#252523);
+    --wb-border:var(--maibot-border,rgba(255,255,255,.10));
+    --wb-good:#12b312;--wb-warn:#d99e10;
+  }
+  html,body{margin:0;padding:0;background:var(--maibot-background,#f9f9f7)}
+  html.dark body,:root.dark body{background:var(--maibot-background,#0d0d0d)}
+  .wb-root *{box-sizing:border-box}
+
+  .wb-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;
+    margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--wb-border);flex-wrap:wrap}
+  .wb-brand{display:flex;gap:12px;align-items:center}
+  .wb-logo{width:38px;height:38px;border-radius:10px;background:var(--wb-primary);
+    color:var(--wb-primary-fg);display:flex;align-items:center;justify-content:center;
+    font-weight:800;font-size:17px}
+  .wb-title{margin:0;font-size:20px;font-weight:700;letter-spacing:-.01em}
+  .wb-sub{font-size:12px;color:var(--wb-muted);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap}
+  .wb-btn{padding:7px 13px;border-radius:var(--wb-radius);border:1px solid var(--wb-border);
+    background:var(--wb-surface);color:var(--wb-fg);font-size:13px;font-weight:500;cursor:pointer;
+    display:inline-flex;align-items:center;gap:6px;font-family:inherit;transition:.15s}
+  .wb-btn:hover{background:var(--wb-soft)}
+  .wb-btn:disabled{opacity:.45;cursor:not-allowed}
+
+  .wb-err{display:none;margin-bottom:14px;padding:10px 14px;border-radius:var(--wb-radius);
+    border:1px solid var(--wb-danger);background:color-mix(in srgb,var(--wb-danger) 10%,transparent);
+    font-size:13px;color:var(--wb-fg)}
+  .wb-err.on{display:block}
+
+  .wb-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:16px}
+  .wb-stat{background:var(--wb-surface);border:1px solid var(--wb-border);
+    border-radius:var(--wb-radius);padding:14px 16px}
+  .wb-stat-k{font-size:12px;color:var(--wb-muted);margin-bottom:6px}
+  .wb-stat-v{font-family:var(--wb-mono);font-size:26px;font-weight:600;line-height:1.1}
+  .wb-stat-u{font-size:11px;color:var(--wb-muted);margin-left:3px;font-family:var(--wb-font)}
+  .wb-bar{height:6px;border-radius:999px;background:var(--wb-soft);overflow:hidden;margin-top:9px}
+  .wb-bar i{display:block;height:100%;border-radius:999px;background:var(--wb-primary);transition:width .4s}
+
+  .wb-grid{display:grid;gap:14px;grid-template-columns:1fr 1fr}
+  @media(max-width:900px){.wb-grid{grid-template-columns:1fr}}
+  .wb-card{background:var(--wb-surface);border:1px solid var(--wb-border);
+    border-radius:var(--wb-radius);padding:16px 18px}
+  .wb-card-hd{display:flex;justify-content:space-between;align-items:baseline;
+    gap:10px;margin-bottom:12px}
+  .wb-card-hd h2{margin:0;font-size:14px;font-weight:600}
+  .wb-card-sub{font-size:12px;color:var(--wb-muted);font-weight:400}
+
+  .wb-cats{display:flex;flex-direction:column;gap:7px}
+  .wb-cat{display:flex;align-items:center;gap:10px;font-size:13px}
+  .wb-cat-n{min-width:30px;text-align:right;font-family:var(--wb-mono);
+    font-weight:600;color:var(--wb-fg)}
+  .wb-cat-l{flex:1;color:var(--wb-muted)}
+  .wb-cat-bar{flex:none;width:90px;height:5px;border-radius:999px;
+    background:var(--wb-soft);overflow:hidden}
+  .wb-cat-bar i{display:block;height:100%;background:var(--wb-primary);border-radius:999px}
+  .wb-cat.disc .wb-cat-l{font-style:italic}
+
+  .wb-top-list{display:flex;flex-direction:column;gap:2px}
+  .wb-row{display:flex;align-items:center;gap:10px;padding:7px 0;
+    border-bottom:1px solid var(--wb-soft);font-size:13px}
+  .wb-row:last-child{border-bottom:none}
+  .wb-idx{flex:none;width:22px;font-family:var(--wb-mono);font-size:11px;
+    color:var(--wb-muted);text-align:right}
+  .wb-sw{flex:none;width:14px;height:14px;border-radius:4px;
+    border:1px solid var(--wb-border)}
+  .wb-nm{flex:1;min-width:0;font-weight:600;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .wb-slot{flex:none;font-size:11px;color:var(--wb-muted)}
+  .wb-cnt{flex:none;font-family:var(--wb-mono);font-size:12px;font-weight:600}
+  .wb-cnt.zero{color:var(--wb-muted)}
+
+  .wb-today-rows{display:flex;flex-direction:column;gap:8px}
+  .wb-tr{display:flex;gap:10px;font-size:13px;align-items:baseline}
+  .wb-tr-k{flex:none;min-width:64px;color:var(--wb-muted);font-size:12px}
+  .wb-tr-v{flex:1;min-width:0;line-height:1.5}
+  .wb-why{margin-top:12px;padding:11px 13px;border-radius:10px;
+    background:var(--wb-soft);font-size:13px;line-height:1.7}
+  .wb-why-l{font-size:11px;letter-spacing:.12em;color:var(--wb-muted);
+    margin-bottom:5px;font-weight:600}
+  .wb-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .wb-tag{font-size:11px;padding:3px 9px;border-radius:999px;
+    background:var(--wb-soft);color:var(--wb-muted)}
+  .wb-empty{font-size:13px;color:var(--wb-muted);padding:14px 0;text-align:center}
+  .wb-loading{font-size:13px;color:var(--wb-muted);padding:30px 0;text-align:center}
+</style>
+</head>
+<body>
+<div class="wb-root">
+  <div class="wb-top">
+    <div class="wb-brand">
+      <div class="wb-logo">衣</div>
+      <div>
+        <h1 class="wb-title">衣橱总览</h1>
+        <div class="wb-sub">
+          <span id="wb-updated">加载中…</span>
+        </div>
+      </div>
+    </div>
+    <div>
+      <button class="wb-btn" id="wb-refresh" type="button">刷新</button>
+    </div>
+  </div>
+
+  <div class="wb-err" id="wb-err"></div>
+  <div class="wb-loading" id="wb-loading">正在读取衣柜…</div>
+
+  <div id="wb-body" style="display:none">
+    <div class="wb-stats" id="wb-stats"></div>
+
+    <div class="wb-grid">
+      <div class="wb-card">
+        <div class="wb-card-hd">
+          <h2>分类统计</h2>
+          <span class="wb-card-sub" id="wb-cat-sub"></span>
+        </div>
+        <div class="wb-cats" id="wb-cats"></div>
+      </div>
+
+      <div class="wb-card">
+        <div class="wb-card-hd">
+          <h2>今日穿搭</h2>
+          <span class="wb-card-sub" id="wb-today-sub"></span>
+        </div>
+        <div id="wb-today"></div>
+      </div>
+    </div>
+
+    <div class="wb-grid" style="margin-top:14px">
+      <div class="wb-card">
+        <div class="wb-card-hd">
+          <h2>穿着次数排行</h2>
+          <span class="wb-card-sub" id="wb-top-sub"></span>
+        </div>
+        <div class="wb-top-list" id="wb-top"></div>
+      </div>
+
+      <div class="wb-card">
+        <div class="wb-card-hd">
+          <h2>管理状态</h2>
+          <span class="wb-card-sub">干涉与待批准</span>
+        </div>
+        <div id="wb-admin"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  // 宿主注入的页面桥：window.maibot.query(查询名, 参数) → Promise<结果>
+  function bridge() {
+    var m = window.maibot;
+    return (m && typeof m.query === "function") ? m : null;
+  }
+
+  function query(name, params) {
+    var b = bridge();
+    if (b) return b.query(name, params || {});
+    return Promise.reject(new Error("页面桥未就绪（请从启动器内打开此页面）"));
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+    });
+  }
+
+  // 受控色词 → 色值（与卡片侧保持一致的中文颜色词集合）
+  var COLORS = {
+    "白":"#f4f4f0","米白":"#f1e7d6","奶白":"#f7f0e2","透明":"#e8eef2",
+    "黑":"#23232b","灰":"#9aa0ab","浅灰":"#c3c7ce","银":"#d7dae2",
+    "藏青":"#2c3a55","蓝":"#5a8fd6","浅蓝":"#a8cdf0","深蓝":"#2f4a7a",
+    "奶黄":"#f6e2a8","黄":"#f2d24b","米黄":"#f2e6c9","驼":"#c8a37a","卡其":"#c2b280",
+    "橘":"#f0a04b","橙":"#f0873c","樱粉":"#f7c6da","粉":"#f4a9c4","红":"#d9534f",
+    "酒红":"#8c2f39","绿":"#7fb069","墨绿":"#33544a","紫":"#a98cd6","浅紫":"#c9b8e8",
+    "金":"#d4b03c","棕":"#8b5e3c","咖啡":"#6f4e37"
+  };
+  function colorOf(name) {
+    var t = String(name || "").trim();
+    if (COLORS[t]) return COLORS[t];
+    for (var k in COLORS) { if (k && t.indexOf(k) >= 0) return COLORS[k]; }
+    return "#cfcfd8";
+  }
+
+  function fail(msg) {
+    var el = document.getElementById("wb-err");
+    el.textContent = msg;
+    el.classList.add("on");
+    document.getElementById("wb-loading").style.display = "none";
+  }
+
+  function renderStats(d) {
+    var pct = Math.round((d.usage_ratio || 0) * 100);
+    var html = "";
+    html += '<div class="wb-stat"><div class="wb-stat-k">衣柜总量</div>'
+          + '<div class="wb-stat-v">' + (d.total|0) + '<span class="wb-stat-u">件</span></div>'
+          + '<div class="wb-bar"><i style="width:' + Math.min(100, pct) + '%"></i></div></div>';
+    html += '<div class="wb-stat"><div class="wb-stat-k">容量占用</div>'
+          + '<div class="wb-stat-v">' + pct + '<span class="wb-stat-u">%</span></div>'
+          + '<div class="wb-bar"><i style="width:' + Math.min(100, pct) + '%"></i></div></div>';
+    html += '<div class="wb-stat"><div class="wb-stat-k">分类数</div>'
+          + '<div class="wb-stat-v">' + ((d.categories||[]).length|0) + '<span class="wb-stat-u">类</span></div></div>';
+    html += '<div class="wb-stat"><div class="wb-stat-k">上限</div>'
+          + '<div class="wb-stat-v">' + (d.max_items|0) + '<span class="wb-stat-u">件</span></div></div>';
+    document.getElementById("wb-stats").innerHTML = html;
+  }
+
+  function renderCats(d) {
+    var cats = d.categories || [];
+    document.getElementById("wb-cat-sub").textContent =
+      d.discreet && d.discreet.visible ? "含贴身层" : "贴身层已按设置隐藏";
+    if (!cats.length) {
+      document.getElementById("wb-cats").innerHTML = '<div class="wb-empty">衣柜还是空的</div>';
+      return;
+    }
+    var max = 1;
+    cats.forEach(function(c){ if (c.count > max) max = c.count; });
+    var html = "";
+    cats.forEach(function(c){
+      var w = Math.max(6, Math.round(c.count / max * 100));
+      html += '<div class="wb-cat' + (c.is_discreet ? ' disc' : '') + '">'
+            + '<span class="wb-cat-n">' + c.count + '</span>'
+            + '<span class="wb-cat-l">' + esc(c.label)
+            + (c.multi ? ' · 可多件' : '') + '</span>'
+            + '<span class="wb-cat-bar"><i style="width:' + w + '%"></i></span>'
+            + '</div>';
+    });
+    if (d.discreet && d.discreet.count > 0 && !d.discreet.visible) {
+      html += '<div class="wb-cat disc"><span class="wb-cat-n">' + d.discreet.count + '</span>'
+            + '<span class="wb-cat-l">贴身层（明细不展示）</span></div>';
+    }
+    document.getElementById("wb-cats").innerHTML = html;
+  }
+
+  function renderToday(d) {
+    var t = d.today || {};
+    var sub = document.getElementById("wb-today-sub");
+    var box = document.getElementById("wb-today");
+    if (!t.available) {
+      sub.textContent = "今天还没生成";
+      box.innerHTML = '<div class="wb-empty">今天还没有穿搭记录<br>在聊天里发「/衣橱」即可生成</div>';
+      return;
+    }
+    sub.textContent = t.weather || "—";
+    var html = '<div class="wb-today-rows">';
+    (t.rows || []).forEach(function(r){
+      html += '<div class="wb-tr"><div class="wb-tr-k">' + esc(r.label) + '</div>'
+            + '<div class="wb-tr-v">' + r.names.map(esc).join("、") + '</div></div>';
+    });
+    html += '</div>';
+    var st = t.styling || {};
+    var keys = Object.keys(st);
+    if (keys.length) {
+      var labelMap = {hair:"发型", hair_color:"发色", makeup:"妆容", scent:"香型"};
+      html += '<div class="wb-tags">';
+      keys.forEach(function(k){
+        html += '<span class="wb-tag">' + esc(labelMap[k] || k) + '：' + esc(st[k]) + '</span>';
+      });
+      html += '</div>';
+    }
+    if (t.reason) {
+      html += '<div class="wb-why"><div class="wb-why-l">搭配手记</div>' + esc(t.reason) + '</div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function renderTop(d) {
+    var top = d.top || [];
+    document.getElementById("wb-top-sub").textContent =
+      d.discreet && d.discreet.visible ? "含贴身层" : "已排除贴身层";
+    if (!top.length) {
+      document.getElementById("wb-top").innerHTML = '<div class="wb-empty">还没有穿着记录</div>';
+      return;
+    }
+    var html = "";
+    top.forEach(function(it){
+      var c = it.wear_count|0;
+      html += '<div class="wb-row">'
+            + '<span class="wb-idx">' + it.ordinal + '</span>'
+            + '<span class="wb-sw" style="background:' + colorOf(it.color) + '"></span>'
+            + '<span class="wb-nm">' + esc(it.name)
+            + (it.signature ? ' ★' : '') + '</span>'
+            + '<span class="wb-slot">' + esc(it.slot_label) + '</span>'
+            + '<span class="wb-cnt' + (c <= 1 ? ' zero' : '') + '">' + c + ' 次</span>'
+            + '</div>';
+    });
+
+    // 只列前 5；还有更多时给出总数提示，完整榜单去「衣橱管理」看
+    var extra = (d.top_total | 0) - top.length;
+    if (extra > 0) {
+      html += '<div class="wb-empty" style="padding:10px 0 2px">'
+            + '还有 ' + extra + ' 件穿过的衣物，去「衣橱管理」查看完整列表'
+            + '</div>';
+    }
+
+    document.getElementById("wb-top").innerHTML = html;
+  }
+
+  function renderAdmin(d) {
+    var ov = d.overrides || [];
+    var pd = d.pending || [];
+    var html = "";
+    html += '<div class="wb-card-hd" style="margin:0 0 8px"><h2 style="font-size:13px">生效中的干涉</h2>'
+          + '<span class="wb-card-sub">' + ov.length + ' 条</span></div>';
+    if (!ov.length) {
+      html += '<div class="wb-empty" style="padding:6px 0">没有干涉</div>';
+    } else {
+      ov.forEach(function(s){ html += '<div class="wb-row"><span class="wb-nm">' + esc(s) + '</span></div>'; });
+    }
+    html += '<div class="wb-card-hd" style="margin:14px 0 8px"><h2 style="font-size:13px">待批准丢弃</h2>'
+          + '<span class="wb-card-sub">' + pd.length + ' 件</span></div>';
+    if (!pd.length) {
+      html += '<div class="wb-empty" style="padding:6px 0">没有待批准</div>';
+    } else {
+      pd.forEach(function(p){
+        html += '<div class="wb-row"><span class="wb-nm">'
+              + esc(p.item_name || p.item_id || "?") + '</span></div>';
+      });
+    }
+    document.getElementById("wb-admin").innerHTML = html;
+  }
+
+  function load() {
+    var btn = document.getElementById("wb-refresh");
+    btn.disabled = true;
+    document.getElementById("wb-err").classList.remove("on");
+    // 设计单要求：总览固定「累计常穿 · 前 5」，完整榜单进管理页
+    query("overview", {limit: 5}).then(function(res){
+      btn.disabled = false;
+      // 兼容两种返回：{success, data} 或直接 data
+      var payload = res && res.data ? res.data : res;
+      if (!payload || (res && res.success === false)) {
+        fail("读取失败：" + ((res && res.error) || "未知错误"));
+        return;
+      }
+      document.getElementById("wb-loading").style.display = "none";
+      document.getElementById("wb-body").style.display = "";
+      document.getElementById("wb-updated").textContent =
+        "更新于 " + (payload.generated_at || "").replace("T", " ");
+      renderStats(payload);
+      renderCats(payload);
+      renderToday(payload);
+      renderTop(payload);
+      renderAdmin(payload);
+    }).catch(function(e){
+      btn.disabled = false;
+      fail("请求异常：" + (e && e.message ? e.message : e));
+    });
+  }
+
+  document.getElementById("wb-refresh").addEventListener("click", load);
+  load();
+})();
+</script>
+</body>
+</html>
