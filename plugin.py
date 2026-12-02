@@ -328,9 +328,9 @@ class WardrobePlugin(MaiBotPlugin):
                 mode=self.config.display.discreet_display,  # type: ignore[arg-type]
                 channel=channel,                            # type: ignore[arg-type]
                 styling=styling,
+                group_pref=str(self.config.display.discreet_in_group),
+                private_pref=str(self.config.display.discreet_in_private),
             )
-            group_pref=str(self.config.display.discreet_in_group),
-            private_pref=str(self.config.display.discreet_in_private),
 
             self.ctx.logger.info("已生成今日穿搭（尝试 %d 次）：%s",
                                  result.attempts, "、".join(view.visible_names()[:6]))
