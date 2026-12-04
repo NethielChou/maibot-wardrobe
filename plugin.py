@@ -544,8 +544,12 @@ class WardrobePlugin(MaiBotPlugin):
             body = report.format_wardrobe(
                 items, total_limit=int(self.config.discard.max_items),
                 slot=slot_key, page=page,
-                discreet=visibility.resolve_mode(
-                    self.config.display.discreet_display, channel  # type: ignore[arg-type]
+                # 必须走 resolve_mode_scoped 才应用分渠道设置；
+                # 只用 resolve_mode 会在总开关 auto 时忽略 hidden/count 收窄。
+                discreet=visibility.resolve_mode_scoped(
+                    self.config.display.discreet_display, channel,  # type: ignore[arg-type]
+                    group_pref=str(self.config.display.discreet_in_group),
+                    private_pref=str(self.config.display.discreet_in_private),
                 ),
             )
             self._enqueue(stream_id, text=body)
@@ -854,8 +858,11 @@ class WardrobePlugin(MaiBotPlugin):
         return {"success": True,
                 "content": report.format_wardrobe(
                     items, total_limit=int(self.config.discard.max_items),
-                    discreet=visibility.resolve_mode(
-                        self.config.display.discreet_display, channel  # type: ignore[arg-type]
+                    # 同 /衣橱 衣柜：走 scoped 版本才应用分渠道设置。
+                    discreet=visibility.resolve_mode_scoped(
+                        self.config.display.discreet_display, channel,  # type: ignore[arg-type]
+                        group_pref=str(self.config.display.discreet_in_group),
+                        private_pref=str(self.config.display.discreet_in_private),
                     ),
                 )}
 

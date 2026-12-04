@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.3] - 2026-12-04
+
+修复衣柜查询路径绕过分渠道隐私设置（v0.4.1 遗留）。
+
+### 修复
+
+- **`/衣橱 衣柜` 与 `wardrobe_list` 工具绕过分渠道隐私设置**
+  - 现象：总开关为 `auto`、私聊分渠道设为 `hidden` 或 `count` 时，
+    发送 `/衣橱 衣柜 内裤` 或由模型调用 `wardrobe_list`，
+    仍会按未收窄的 `full` 档输出贴身层单品名称与颜色。
+  - 根因：这两处调用 `visibility.resolve_mode()`（只吃 `mode` + `channel`），
+    而不是 `resolve_mode_scoped()`（额外应用 `group_pref` / `private_pref`）。
+    v0.4.1 只修了 `visibility.project()` 的调用点，漏了这两条衣柜查询路径。
+  - 影响：仅影响「衣柜列表查询」。穿搭生成与卡片渲染路径在 v0.4.1 已修复。
+
+### 新增
+
+- `test_privacy_exits.py`：**穷举**所有隐私出口，逐一核对
+  - 所有 `resolve_mode()` 裸调用必须只出现在 `resolve_mode_scoped()` 内部
+  - 所有 `format_wardrobe()` 的 `discreet` 参数必须来自 `resolve_mode_scoped()`
+  - 所有 `visibility.project()` 调用必须传 `group_pref` / `private_pref`
+  - 复现审核描述的攻击场景，验证已被堵住
+
 ## [0.4.2] - 2026-12-03
 
 修复从市场安装后，插件列表与市场卡片的小图标不显示。
