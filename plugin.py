@@ -57,8 +57,6 @@ class WardrobePlugin(MaiBotPlugin):
         # 时区 / 城市：直接读本插件自己的配置
         city = str(self.config.weather.city or "").strip()
         tz = str(getattr(self.config.weather, "timezone", "") or "").strip()
-        city = str(self.config.weather.city or "").strip() or self._world.city
-        tz = str(getattr(self.config.weather, "timezone", "") or "").strip() or self._world.timezone
 
         self._weather = WeatherSource(
             city=city,

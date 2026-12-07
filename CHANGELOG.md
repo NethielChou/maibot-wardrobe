@@ -2,6 +2,34 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.4] - 2026-12-07
+
+修复 v0.4.3 插件无法加载（`AttributeError: 'WardrobePlugin' object has no attribute '_world'`）。
+
+### 修复
+
+- **移除联动代码时残留两行 `self._world` 引用，导致插件加载失败**
+  - 现象：v0.4.3 安装后插件列表显示「加载失败」，`on_load` 抛
+    `AttributeError: 'WardrobePlugin' object has no attribute '_world'`。
+  - 根因：v0.4.0 发布时移除了「麦生活/麦织联动」代码（删除 `world.py`），
+    但替换脚本生成了正确的新行后，没有删掉旧的
+    `city = ... or self._world.city` / `tz = ... or self._world.timezone` 两行。
+    这两行只在 `on_load()` 里执行，平时不会被触发，因此之前的测试没发现。
+  - 影响：**完全无法加载**。这是最高严重级别的问题。
+
+### 新增测试（针对这次漏检）
+
+之前 30 项测试全部是「导入模块 → 调函数」，从不触发 `on_load`，
+所以这类「只在插件启动时炸」的 bug 完全躲过检查。补了两个：
+
+- `test_lifecycle_attrs.py`：AST 静态检查 `on_load` / `on_unload` 里引用的
+  所有 `self.xxx`，必须在 `__init__` / `on_load` 中赋值过，或属于本类方法 /
+  本类 property / SDK 基类提供
+- `test_on_load_smoke.py`：**真正执行** `on_load()` 和 `on_unload()`，
+  用假的 ctx / paths / config 搭最小运行环境，确保整条初始化路径不抛异常
+
+两个测试都已验证能抓到本次的真实 bug（注入后精确报出 `L59: self._world`）。
+
 ## [0.4.3] - 2026-12-04
 
 修复衣柜查询路径绕过分渠道隐私设置（v0.4.1 遗留）。
