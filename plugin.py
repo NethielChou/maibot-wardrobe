@@ -956,6 +956,140 @@ class WardrobePlugin(MaiBotPlugin):
             self.ctx.logger.warning("webui_outfit 失败：%s: %s", type(exc).__name__, exc)
             return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
 
+    # ────────── 对外联动接口（其他插件可调用）──────────
+
+    # **硬编码**的对外白名单：只给这些槽位，不受 discreet_display 配置影响。
+    # 理由：生图需要知道「她看起来穿什么」，不需要知道内衣穿什么。
+    # 贴身层（bra/panties/base/intimate）对画面没有视觉价值，只有隐私风险。
+    _PUBLIC_API_SLOTS: ClassVar[frozenset[str]] = frozenset({
+        # 主穿搭
+        "top", "bottom", "onepiece", "set", "outer",
+        # 鞋袜
+        "socks", "shoes",
+        # 头面
+        "wig", "eyewear",
+        # 装饰
+        "jewelry", "accessory",
+        # 非人类部件与妆品
+        "implant", "cosmetics", "perfume",
+        # 携带物
+        "prop",
+    })
+
+    @API(name="get_today_outfit",
+         description="只读今日穿搭，供其他插件（如生图）参考",
+         version="1", public=True)
+    async def get_today_outfit(self, **kwargs: Any) -> dict[str, Any]:
+        """返回今日穿搭的公开视图。
+
+        设计原则：
+        - **永不返回贴身层**，无论用户后台怎么配置
+        - 不写库、不触发模型调用、不发消息
+        - 今天没有穿搭时返回 ``available: False``，调用方自行降级
+        - 任何异常都返回 ``available: False``，绝不抛出
+
+        返回::
+
+            {
+              "success": True,
+              "result": {
+                "date": "2026-11-29",
+                "available": True,
+                "items": [
+                  {"slot": "onepiece", "label": "全身装",
+                   "name": "竹青暗纹交领褙子长裙",
+                   "color": "竹青", "hex": "#6f8f6a", "detail": "..."}
+                ],
+                "styling": {"hair": "...", "makeup": "...", "scent": "..."},
+                "palette": ["#6f8f6a", "#1e1e24"]
+              }
+            }
+        """
+
+        del kwargs
+
+        def empty(reason: str = "") -> dict[str, Any]:
+            return {"success": True, "result": {
+                "date": "", "available": False, "reason": reason,
+                "items": [], "styling": {}, "palette": [],
+            }}
+
+        try:
+            if self._ledger is None:
+                return empty("衣柜尚未加载")
+
+            row = self._ledger.get_outfit()
+            if row is None:
+                return empty("今天还没有穿搭记录")
+
+            payload = dict(row.payload or {})
+            outfit = payload.get("outfit") or {}
+            styling_raw = payload.get("styling") or {}
+
+            items: list[dict[str, Any]] = []
+            for slot, value in outfit.items():
+                if slot not in self._PUBLIC_API_SLOTS:
+                    continue          # 隐私层与非衣物槽位一律跳过
+                entries = value if isinstance(value, list) else [value]
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    name = str(entry.get("name") or "").strip()
+                    if not name:
+                        continue
+                    color = str(entry.get("color") or "").strip()
+                    items.append({
+                        "slot": slot,
+                        "label": SLOTS.get(slot, (slot,))[0],
+                        "name": name,
+                        "color": color,
+                        "hex": cards.color_of(color) if color else "",
+                        "detail": str(entry.get("detail") or "").strip(),
+                    })
+
+            if not items:
+                return empty("今日没有可公开展示的衣物")
+
+            # 妆造是自然语言描述，不含隐私，原样给（生图很需要）
+            styling = {
+                str(k): str(v).strip()
+                for k, v in styling_raw.items()
+                if str(v or "").strip()
+            }
+
+            # 配色条：按槽位权重取，便于生图快速抓住色调
+            palette: list[str] = []
+            seen: set[str] = set()
+            for slot, _weight in cards._PALETTE_WEIGHT:
+                for it in items:
+                    if it["slot"] != slot or not it["hex"]:
+                        continue
+                    if it["hex"] in seen:
+                        continue
+                    seen.add(it["hex"])
+                    palette.append(it["hex"])
+                    if len(palette) >= 6:
+                        break
+                if len(palette) >= 6:
+                    break
+
+            return {"success": True, "result": {
+                "date": str(row.date or ""),
+                "available": True,
+                "reason": "",
+                "items": items,
+                "styling": styling,
+                "palette": palette,
+            }}
+        except Exception as exc:  # noqa: BLE001
+            # 对外接口绝不能抛异常给别的插件——静默降级
+            try:
+                self.ctx.logger.warning(
+                    "get_today_outfit 降级：%s: %s", type(exc).__name__, exc)
+            except Exception:  # noqa: BLE001
+                pass
+            return empty(f"{type(exc).__name__}")
+
     @API(name="webui_history", description="最近若干天的穿搭记录", version="1", public=False)
     async def webui_history(self, days: int = 14, **kwargs: Any) -> dict[str, Any]:
         """按天回看历史穿搭。"""

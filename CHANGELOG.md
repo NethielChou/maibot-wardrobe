@@ -2,6 +2,37 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.5] - 2026-12-07
+
+新增对外联动接口 `get_today_outfit`，供其他插件（如生图）读取今日穿搭。
+
+### 新增
+
+- **公开 API `get_today_outfit`（`public=True`，version 1）**
+  - 返回今日穿搭的公开视图：日期、单品列表（含中文色名与 hex 色值）、
+    妆造描述（发型/妆容/香型）、配色条
+  - 其他插件通过 `ctx.api.call(plugin_id=..., api_name="get_today_outfit")` 调用
+  - 供「麦生活」等插件生成配图时参考角色当前穿着
+
+- **隐私硬隔离**
+  - 用**写死的白名单** `_PUBLIC_API_SLOTS` 控制可见槽位，不受
+    `discreet_display` 用户配置影响
+  - 只给 15 个公开槽位：主穿搭、鞋袜、假发眼镜、饰品、非人类部件、妆品、携带物
+  - `bra` / `panties` / `base` / `intimate` 四个贴身槽位**永不出现**
+  - 不返回 `reason`（搭配手记），因为它可能提到贴身衣物
+
+- **失败降级**
+  - 今天没有穿搭 / 只有贴身层 / 衣柜未加载 → 返回 `available: false`
+  - 任何异常都被捕获，绝不抛给调用方，避免拖累其他插件启动
+
+### 新增测试
+
+- `test_public_api.py`：验证接口结构与隐私隔离
+  - 在 `always` / `auto` / `count_only` / `never` 四种隐私配置下逐一核对，
+    **全部不含贴身层**
+  - 空衣柜、只有贴身层两种情况都返回 `available: false`
+  - `reason` 字段不出现，内容不泄漏
+
 ## [0.4.4] - 2026-12-07
 
 修复 v0.4.3 插件无法加载（`AttributeError: 'WardrobePlugin' object has no attribute '_world'`）。

@@ -72,8 +72,24 @@ def main() -> int:
                 if dn == "property":
                     properties.add(n.name)
 
-    # 被赋值的实例属性
+    # 被赋值的实例属性（含 ClassVar——类级属性通过 self 读也是合法的）
     assigned: set[str] = set()
+    for node in cls.body:
+        # 类体里的直接赋值语句（ClassVar / 普通类属性）
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        for t in targets:
+            a = attr_name(t)
+            if a:
+                assigned.add(a)
+            elif isinstance(t, ast.Name):
+                # 类体里的 `_FOO: ClassVar[...] = ...` 是普通 Name 赋值
+                assigned.add(t.id)
+
+    # 方法内部赋值的实例属性
     for node in ast.walk(cls):
         targets = []
         if isinstance(node, ast.Assign):
@@ -84,7 +100,6 @@ def main() -> int:
             a = attr_name(t)
             if a:
                 assigned.add(a)
-        # `for x in ...` / with 语句里的 self.xxx 也算赋值
         if isinstance(node, ast.AugAssign):
             a = attr_name(node.target)
             if a:
