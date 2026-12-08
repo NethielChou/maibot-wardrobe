@@ -5,6 +5,7 @@ import sys
 import tempfile
 import types
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,11 @@ else:
     from wardrobe_cabinet_tests.generation import parse_response
     from wardrobe_cabinet_tests.webui_manage import build_item_detail, build_manage
     from wardrobe_cabinet_tests.wardrobe import Ledger
+
+
+# 款式、试衣和分类使用本机 full 档；隐私用例显式切换 off。
+build_manage = partial(build_manage, mode="full")
+build_item_detail = partial(build_item_detail, mode="full")
 
 
 def item(key, slot, name, **fields):
@@ -151,7 +157,7 @@ class CabinetTests(unittest.TestCase):
                 self.assertEqual(build_item_detail(obj)["sock_length"], length)
                 self.assertNotIn("detail", rows[0])
         secret = item("s", "intimate", "蕾丝吊带大腿袜", detail="袜口至大腿")
-        self.assertEqual(build_manage([secret]), build_manage([]))
+        self.assertEqual(build_manage([secret], mode="off"), build_manage([], mode="off"))
         self.assertEqual(build_item_detail(secret)["sock_length"], "thigh")
 
     def test_other_clothing_and_fabric_details(self):
@@ -171,7 +177,7 @@ class CabinetTests(unittest.TestCase):
                 obj = item(name, slot, name, detail=detail)
                 row = build_item_detail(obj)
                 self.assertEqual((row["style_key"], row["fabric"]), (leaf, texture))
-                matched = build_manage([obj], slot="cabinet:" + leaf, discreet_visible=True)["items"][0]
+                matched = build_manage([obj], slot="cabinet:" + leaf, mode="full")["items"][0]
                 self.assertEqual((matched["fabric"], matched["style_key"]), (texture, leaf))
 
     def test_sleeves_and_outfit_skirt_lengths_in_query_payloads(self):
@@ -230,12 +236,12 @@ class CabinetTests(unittest.TestCase):
                     "skirt_knee": {"f"}, "skirt_maxi": {"g"}, "skort": {"h"}}
         for key, ids in expected.items():
             with self.subTest(key=key):
-                data = build_manage(rows, slot="cabinet:" + key, discreet_visible=True)
+                data = build_manage(rows, slot="cabinet:" + key, mode="full")
                 self.assertEqual({it["id"] for it in data["items"]}, ids)
-        nav = build_manage(rows)["filters"]["cabinet"]
+        nav = build_manage(rows, mode="off")["filters"]["cabinet"]
         for root in nav:
             for facet in root.get("lengths", []):
-                count = build_manage(rows, slot="cabinet:" + facet["key"])["total"]
+                count = build_manage(rows, slot="cabinet:" + facet["key"], mode="off")["total"]
                 self.assertEqual(facet["count"], count)
                 self.assertLessEqual(len("cabinet:" + facet["key"]), 20)
         self.assertEqual(sum(node["count"] for node in nav), 8)
@@ -275,7 +281,7 @@ class CabinetTests(unittest.TestCase):
             value = item(name, slot, name)
             row = build_item_detail(value)
             self.assertEqual((row["style_key"], row["under_style"]), (slot, shape))
-            self.assertEqual(build_manage([value]), build_manage([]))
+            self.assertEqual(build_manage([value], mode="off"), build_manage([], mode="off"))
 
     def test_suit_cut_uses_names_within_stored_slot(self):
         cases = [
@@ -360,7 +366,7 @@ class CabinetTests(unittest.TestCase):
             with self.subTest(slot=slot, name=name):
                 single = item("new", slot, "流光" + name)
                 for key in {root, shape, style}:
-                    data = build_manage([single], slot=f"cabinet:{key}", query="流光", discreet_visible=True)
+                    data = build_manage([single], slot=f"cabinet:{key}", query="流光", mode="full")
                     self.assertEqual(data["total"], 1, key)
                 detail = build_item_detail(single)
                 self.assertEqual((detail["category_root"], detail["category"], detail["style_key"]),
@@ -393,7 +399,7 @@ class CabinetTests(unittest.TestCase):
         for slot, name, expected in cases:
             with self.subTest(slot=slot, name=name):
                 single = item("i", slot, name)
-                data = build_manage([single], slot=f"cabinet:{expected}", discreet_visible=True)
+                data = build_manage([single], slot=f"cabinet:{expected}", mode="full")
                 self.assertEqual(data["total"], 1)
                 row = data["items"][0]
                 self.assertEqual(row["category"], expected)
@@ -405,7 +411,7 @@ class CabinetTests(unittest.TestCase):
                  item("c", "bottom", "半身裙"), item("d", "bra", "贴身"),
                  item("e", "implant", "义肢"), item("f", "legacy", "旧物")]
         for visible in (False, True):
-            result = build_manage(items, discreet_visible=visible)
+            result = build_manage(items, mode="full" if visible else "off")
             roots = result["filters"]["cabinet"]
             self.assertEqual(sum(node["count"] for node in roots), result["filters"]["visible_total"])
             self.assertEqual(("private" in [node["key"] for node in roots]), visible)
@@ -416,7 +422,7 @@ class CabinetTests(unittest.TestCase):
                     self.assertNotIn(key, keys)
                     keys.add(key)
                     self.assertLessEqual(len("cabinet:" + key), 20)
-                    filtered = build_manage(items, slot=f"cabinet:{key}", discreet_visible=visible)
+                    filtered = build_manage(items, slot=f"cabinet:{key}", mode="full" if visible else "off")
                     self.assertEqual(filtered["total"], node["count"])
             self.assertTrue({"shirt", "knit", "tee", "skirt", "pants", "dress", "shoes", "socks"} <= keys)
         self.assertEqual(build_manage(items, slot="top")["total"], 2)
@@ -429,12 +435,12 @@ class CabinetTests(unittest.TestCase):
                    {"id": 2, "item_id": "a", "item_name": "软底鞋"}]
         overrides = [{"instruction": "今天想穿隐蔽长裙", "strict": True}]
         args = {"pending": pending, "overrides": overrides}
-        hidden = build_manage(items, **args)
-        baseline = build_manage(items[:1], pending=pending[1:])
+        hidden = build_manage(items, mode="off", **args)
+        baseline = build_manage(items[:1], pending=pending[1:], mode="off")
         self.assertEqual(hidden, baseline)
         self.assertNotIn("隐蔽", json.dumps(hidden, ensure_ascii=False))
-        self.assertEqual(build_manage(items, **args, discreet_visible=True)["override_count"], 1)
-        self.assertEqual(build_manage(items, slot="cabinet:private")["total"], 0)
+        self.assertEqual(build_manage(items, **args, mode="full")["override_count"], 1)
+        self.assertEqual(build_manage(items, slot="cabinet:private", mode="off")["total"], 0)
 
     def test_filter_before_paging_and_counts_ignore_search(self):
         items = [item(str(i), "bottom", f"青色半身裙{i}", color="青") for i in range(45)]

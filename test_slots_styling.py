@@ -144,11 +144,12 @@ def main() -> int:
        "低双马尾" not in view.visible_names(), f"{view.visible_names()}")
     ok("新槽位出现在 slots 里", view.slots.get("wig") is not None)
 
-    print("  ── 各档位都带 styling（它不是隐私层）──")
+    print("  ── 仅 full 接受自由填写的妆造，其余档位使用公开衣物构造──")
     for mode, chan in (("auto", "group"), ("auto", "private"), ("count_only", "private"),
                        ("never", "private"), ("always", "group")):
         v = project(outfit_only, mode=mode, channel=chan, styling={"hair": "马尾"})
-        ok(f"{mode}/{chan} 仍带 styling", v.styling.get("hair") == "马尾")
+        expected = "马尾" if v.effective_mode == "full" else v.slots["wig"]["name"]
+        ok(f"{mode}/{chan} 妆造遵循受众策略", v.styling.get("hair") == expected)
 
     print("  ── 隐私层仍按档位过滤（回归）──")
     v_group = project(outfit_only, mode="auto", channel="group")

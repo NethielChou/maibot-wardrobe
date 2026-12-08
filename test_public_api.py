@@ -13,7 +13,7 @@ import tempfile
 import types
 from pathlib import Path
 
-W = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+W = Path(__file__).resolve().parent
 sys.path.insert(0, str(W.parent))
 
 _PKG = "mw_api"
@@ -57,6 +57,7 @@ class FakeCtx:
 # 一件带隐私层的完整穿搭
 FULL_OUTFIT = {
     "top": {"name": "白衬衫", "color": "月白", "detail": "领口有细褶，配薄纱蕾丝胸衣正好"},
+    "wig": {"name": "栗色卷发", "color": "栗色"},
     "bottom": {"name": "藏青半裙", "color": "藏青"},
     "socks": {"name": "过膝长袜", "color": "墨黑"},
     "shoes": {"name": "浅口单鞋", "color": "浅杏"},
@@ -81,6 +82,7 @@ async def run_case(discreet_mode: str) -> dict:
 
         cfg = WardrobeConfig()
         cfg.display.discreet_display = discreet_mode  # type: ignore[assignment]
+        cfg.linkage.share_outfit = True   # 测试公开接口需显式开启
         plugin._plugin_config_instance = cfg  # noqa: SLF001
 
         await plugin.on_load()
@@ -95,6 +97,19 @@ async def run_case(discreet_mode: str) -> dict:
         )
 
         result = await plugin.get_today_outfit()
+        # 相同公开衣物，独立改变私密记录、自由文本和未知槽位。
+        other = dict(FULL_OUTFIT)
+        other["bra"] = {"name": "另一件衣物"}
+        other.pop("intimate")
+        other["top"] = dict(other["top"], detail="另一段搭配手记")
+        other["future_slot"] = {"name": "未审阅的字段"}
+        plugin._ledger.save_outfit(
+            day=__import__("datetime").date.today().isoformat(),
+            payload={"outfit": other, "reason": "另一段手记", "styling": {"future_key": "自由描述"}},
+            weather="", decided_by="self",
+        )
+        alternate = await plugin.get_today_outfit()
+        chk(f"{discreet_mode}: 隐藏变化不影响完整公开响应", result == alternate)
         # Windows 上必须先关库，否则临时目录删不掉
         await plugin.on_unload()
 
@@ -119,7 +134,7 @@ async def main_async() -> int:
     chk("available=True", payload.get("available") is True, str(payload.get("available")))
     chk("date 正确", payload.get("date") == __import__("datetime").date.today().isoformat(), str(payload.get("date")))
     chk("items 非空", bool(payload.get("items")), f"{len(payload.get('items') or [])} 件")
-    chk("styling 有内容", bool(payload.get("styling")), str(payload.get("styling")))
+    chk("妆造只根据可见假发构造", payload.get("styling") == {"hair": "卷发", "hair_color": "栗色"}, str(payload.get("styling")))
     chk("palette 有颜色", bool(payload.get("palette")),
         str(payload.get("palette")))
 
@@ -149,12 +164,10 @@ async def main_async() -> int:
 
     if "top" in by_slot:
         top = by_slot["top"]
-        chk("top 名字正确", top["name"] == "白衬衫", top["name"])
+        chk("top 名字正确", top["name"] == "衬衫", top["name"])
         chk("top 有 hex 色值", top["hex"].startswith("#"), top["hex"])
         chk("top 有中文色名", top["color"] == "月白", top["color"])
-        chk("top 有 detail（隐私部分已被清理）",
-            top["detail"].startswith("领口有细褶") and "（略）" in top["detail"],
-            top["detail"])
+        chk("top detail 保留字段类型，不传自由描述", top["detail"] == "", top["detail"])
         chk("top 有中文 label", top["label"] == "上衣", top["label"])
 
     # reason 不应出现（可能提到内衣）
@@ -162,23 +175,7 @@ async def main_async() -> int:
         str(payload.get("reason")))
     chk("reason 内容未泄漏", "丝光绸衬裤" not in data["blob"])
 
-    # ── 审核指出的自由文本路径 ──
-    # styling 和 detail 都是模型自由写的，可能提到贴身衣物，
-    # 必须按隐私品名清理（复用 visibility._scrub）。
-    styling_out = payload.get("styling") or {}
-    chk("styling 已清理隐私品名",
-        all(n not in str(styling_out) for n in PRIVATE_NAMES),
-        str(styling_out))
-    if "top" in by_slot:
-        chk("detail 已清理隐私品名",
-            all(n not in by_slot["top"]["detail"] for n in PRIVATE_NAMES),
-            by_slot["top"]["detail"])
-        chk("detail 保留非隐私内容（未被整体删除）",
-            "领口有细褶" in by_slot["top"]["detail"],
-            by_slot["top"]["detail"])
-    # 整体兜底：整个返回包不得出现任何隐私品名
-    for mode_label in ("always", "never"):
-        pass
+    chk("发型来自公开假发，忽略原始妆造", "长发挽起" not in data["blob"])
 
     print()
     print("=" * 72)
@@ -191,7 +188,9 @@ async def main_async() -> int:
         root = Path(tmp)
         plugin = WardrobePlugin()
         plugin._ctx = FakeCtx(root)  # noqa: SLF001
-        plugin._plugin_config_instance = WardrobeConfig()  # noqa: SLF001
+        _c = WardrobeConfig()
+        _c.linkage.share_outfit = True
+        plugin._plugin_config_instance = _c  # noqa: SLF001
         await plugin.on_load()
 
         # 没有穿搭记录
@@ -214,6 +213,21 @@ async def main_async() -> int:
         chk("只有隐私层时 available=False", p2.get("available") is False,
             str(p2.get("available")))
         chk("只有隐私层时 items 为空", p2.get("items") == [])
+        chk("隐藏变化不改变完整空响应", r == r2)
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from mw_api.visibility import public_outfit_result
+
+        old_row = SimpleNamespace(date="缺少归档日期", payload={"outfit": FULL_OUTFIT})
+        chk("旧记录的异常日期统一降级", public_outfit_result(old_row) == r)
+        changed = dict(FULL_OUTFIT, top={"name": "宽领衬衫", "color": "未确认的颜色说明"})
+        snapshot = SimpleNamespace(date=__import__("datetime").date.today().isoformat(),
+                                   payload={"outfit": changed})
+        fields = next(it for it in public_outfit_result(snapshot)["result"]["items"] if it["slot"] == "top")
+        chk("未知颜色保留安全版型，只清空色名和色值",
+            (fields["name"], fields["color"], fields["hex"]) == ("衬衫", "", ""))
+        with patch.object(plugin._ledger, "get_outfit", side_effect=ValueError("内部诊断")):
+            chk("读取错误采用和无记录相同的响应", await plugin.get_today_outfit() == r)
         await plugin.on_unload()
 
     print()

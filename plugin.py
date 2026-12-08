@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar
@@ -20,7 +19,7 @@ from typing import Any, ClassVar
 from maibot_sdk import API, Command, Field, MaiBotPlugin, PluginConfigBase, Tool
 from maibot_sdk.types import ToolParameterInfo, ToolParamType
 
-from . import cards, generation, report, visibility, webui_data, webui_manage
+from . import cards, generation, report, visibility, webui_data, webui_manage, linkage
 from .config import WardrobeConfig
 from .decision import DISCREET_SLOTS, SLOTS, check as check_outfit
 from .wardrobe import Item, Ledger
@@ -39,7 +38,7 @@ class WardrobePlugin(MaiBotPlugin):
         super().__init__()
         self._ledger: Ledger | None = None
         self._weather: WeatherSource | None = None
-        self._outbox: dict[str, list[dict[str, Any]]] = {}
+        self._outbox: dict[tuple[str, tuple[str, str, str]], list[dict[str, Any]]] = {}
         self._outbox_task: asyncio.Task[None] | None = None
         self._outbox_lock = asyncio.Lock()
         self._persona_cache: str = ""
@@ -54,9 +53,36 @@ class WardrobePlugin(MaiBotPlugin):
         data_dir.mkdir(parents=True, exist_ok=True)
         self._ledger = Ledger(data_dir / "wardrobe.db")
 
-        # 时区 / 城市：直接读本插件自己的配置
+        # 时区 / 城市：先读本插件配置，联动开关打开时再尝试覆盖
         city = str(self.config.weather.city or "").strip()
         tz = str(getattr(self.config.weather, "timezone", "") or "").strip()
+
+        # ── 插件联动（用户开关控制，默认全关）──
+        self._life = None
+        link_cfg = getattr(self.config, "linkage", None)
+        if link_cfg is not None and bool(getattr(link_cfg, "follow_mai_life", False)):
+            try:
+                loc = await linkage.fetch_mai_life_location(self.ctx)
+                if loc.usable:
+                    city = loc.city or city
+                    tz = loc.timezone or tz
+                    self.ctx.logger.info("已读取麦生活的位置：%s / %s", city, tz)
+                elif loc.note:
+                    self.ctx.logger.debug("麦生活位置不可用：%s", loc.note)
+            except Exception as exc:  # noqa: BLE001 - 联动失败绝不打断加载
+                self.ctx.logger.debug("麦生活联动异常：%s", exc)
+
+        if link_cfg is not None and bool(getattr(link_cfg, "follow_mai_weave", False)):
+            try:
+                self._life = await linkage.fetch_mai_weave_status(self.ctx)
+                if self._life.usable:
+                    city = self._life.city or city
+                    tz = self._life.timezone or tz
+                    self.ctx.logger.info("已联动麦织：%s", self._life.summary() or "(无活动)")
+                elif self._life.note:
+                    self.ctx.logger.debug("麦织状态不可用：%s", self._life.note)
+            except Exception as exc:  # noqa: BLE001
+                self.ctx.logger.debug("麦织联动异常：%s", exc)
 
         self._weather = WeatherSource(
             city=city,
@@ -65,16 +91,15 @@ class WardrobePlugin(MaiBotPlugin):
             timezone_override=tz,
         )
         await self._refresh_persona()
-        count = self._ledger.item_count()
         geo = self._weather.geo
         virtual = str(getattr(self.config.weather, "location_mode", "real")) == "virtual"
         place_desc = (f"虚构地点={self.config.weather.virtual_place or '(未填)'}"
                       if virtual else f"地区={geo.city or '未配置'}")
         src_note = ""
         self.ctx.logger.info(
-            "衣橱已加载：衣柜 %d 件，主题=%s，贴身层=%s，丢弃=%s，天气敏感度=%s，"
+            "衣橱已加载：主题=%s，贴身层=%s，丢弃=%s，天气敏感度=%s，"
             "%s(%s, 纬度%.1f, 当地时间%s%s)，数据=%s",
-            count, self.config.display.theme, self.config.display.discreet_display,
+            self.config.display.theme, self.config.display.discreet_display,
             self.config.discard.mode, self._sense.label,
             place_desc, geo.timezone, geo.latitude,
             self._weather.local_now_text(), src_note, self._ledger.path,
@@ -144,12 +169,20 @@ class WardrobePlugin(MaiBotPlugin):
 
     # ────────── 输出：outbox + 合并转发 ──────────
 
+    def _privacy_settings(self) -> tuple[str, str, str]:
+        display = self.config.display
+        return display.discreet_display, display.discreet_in_group, display.discreet_in_private
+
+    def _chat_mode(self, channel: visibility.Channel) -> str:
+        mode, group, private = self._privacy_settings()
+        return visibility.resolve_mode_scoped(mode, channel, group_pref=group, private_pref=private)
+
     def _enqueue(self, target: str, *, text: str = "", image: str = "") -> None:
         """把一条输出排进 outbox；短延迟后统一 flush。"""
 
         if not target:
             return
-        bucket = self._outbox.setdefault(target, [])
+        bucket = self._outbox.setdefault((target, self._privacy_settings()), [])
         if text:
             bucket.append({"type": "text", "content": text})
         if image:
@@ -164,7 +197,7 @@ class WardrobePlugin(MaiBotPlugin):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("合并输出任务异常：%s", exc)
+            self.ctx.logger.warning("合并输出任务异常：%s", type(exc).__name__)
 
     async def _flush_outbox(self) -> None:
         async with self._outbox_lock:
@@ -173,11 +206,12 @@ class WardrobePlugin(MaiBotPlugin):
             batches = self._outbox
             self._outbox = {}
             self._outbox_task = None
-        for target, segments in batches.items():
-            if segments:
-                await self._deliver(target, segments)
+        for (target, settings), segments in batches.items():
+            if segments and settings == self._privacy_settings():
+                await self._deliver(target, segments, settings)
 
-    async def _deliver(self, target: str, segments: list[dict[str, Any]]) -> None:
+    async def _deliver(self, target: str, segments: list[dict[str, Any]],
+                       settings: tuple[str, str, str]) -> None:
         """优先合并转发；不启用或失败则逐条普通发送。"""
 
         text_count = sum(1 for s in segments if s.get("type") == "text")
@@ -189,7 +223,7 @@ class WardrobePlugin(MaiBotPlugin):
         )
 
         if not self.config.display.use_forward:
-            await self._send_plain(target, segments)
+            await self._send_plain(target, segments, settings)
             return
 
         nodes = [{"nickname": f"{self._nickname}的衣柜", "segments": [seg]} for seg in segments]
@@ -200,31 +234,32 @@ class WardrobePlugin(MaiBotPlugin):
                 processed_plain_text="",
             )
             sent = bool(result.get("sent")) if isinstance(result, dict) else bool(result)
-            self.ctx.logger.info("合并转发返回：%r → sent=%s", result, sent)
+            self.ctx.logger.info("合并转发送达状态：%s", sent)
         except Exception as exc:  # noqa: BLE001 - 转发失败回退普通文本
-            self.ctx.logger.warning("合并转发异常，回退普通发送 target=%s：%s", target, exc, exc_info=True)
+            self.ctx.logger.warning("合并转发异常，回退普通发送：%s", type(exc).__name__)
             sent = False
         if sent:
             self.ctx.logger.info("合并转发已送达 target=%s", target)
             return
         self.ctx.logger.warning("合并转发未确认送达，回退普通发送 target=%s", target)
-        await self._send_plain(target, segments)
+        await self._send_plain(target, segments, settings)
 
-    async def _send_plain(self, target: str, segments: list[dict[str, Any]]) -> None:
+    async def _send_plain(self, target: str, segments: list[dict[str, Any]],
+                          settings: tuple[str, str, str]) -> None:
         texts = [str(s.get("content", "")) for s in segments if s.get("type") == "text"]
         images = [str(s.get("content", "")) for s in segments if s.get("type") == "image"]
-        if texts:
+        if texts and settings == self._privacy_settings():
             try:
-                result = await self.ctx.send.text("\n\n".join(texts), target, storage_message=True)
-                self.ctx.logger.info("纯文本发送结果 target=%s：%r", target, result)
+                await self.ctx.send.text("\n\n".join(texts), target, storage_message=False)
             except Exception as exc:  # noqa: BLE001
-                self.ctx.logger.warning("发送文本失败 target=%s：%s", target, exc, exc_info=True)
+                self.ctx.logger.warning("发送文本失败：%s", type(exc).__name__)
         for image in images:
+            if settings != self._privacy_settings():
+                return
             try:
-                result = await self.ctx.send.image(image, target, storage_message=True)
-                self.ctx.logger.info("图片发送结果 target=%s：%r", target, result)
+                await self.ctx.send.image(image, target, storage_message=False)
             except Exception as exc:  # noqa: BLE001
-                self.ctx.logger.warning("发送图片失败 target=%s：%s", target, exc, exc_info=True)
+                self.ctx.logger.warning("发送图片失败：%s", type(exc).__name__)
 
     # ────────── 主链路 ──────────
 
@@ -286,11 +321,15 @@ class WardrobePlugin(MaiBotPlugin):
             if instruction:
                 overrides = [instruction] + overrides
 
+            # 联动读到的生活状态拼进提示词；读不到时返回空串，提示词不变
+            life_block = linkage.world_block(getattr(self, "_life", None))
+
             result = await generation.generate(
                 self.ctx, self.config,
                 nickname=self._nickname,
                 persona=self._persona_cache,
                 weather=weather,
+                world_block=life_block,
                 recent_items=self._ledger.recent_names(30),
                 overrides=overrides,
                 sense=self._sense,
@@ -299,27 +338,27 @@ class WardrobePlugin(MaiBotPlugin):
             )
 
             if not result.ok:
-                self.ctx.logger.warning("生成穿搭失败：%s", " | ".join(result.errors[-3:]))
+                self.ctx.logger.warning("生成穿搭失败，尝试 %d 次", result.attempts)
                 return {"ok": False, "view": None, "weather": weather, "reason": "",
-                        "error": result.errors[-1] if result.errors else "生成失败"}
+                        "error": "生成失败"}
 
             outfit = result.payload or {}
             styling = dict(result.styling or {})
-            self._ledger.save_outfit(
+            saved = self._ledger.save_outfit(
                 day=today,
                 payload={"outfit": outfit, "reason": result.reason, "styling": styling},
                 weather=weather.as_text(),
                 decided_by=decided_by,
             )
             # 只有物理单品进 items 表；styling 是当日快照，绝不落 items。
+            outfit = saved["outfit"]
             self._record_items(outfit)
             trimmed = self._ledger.trim_to(
                 int(self.config.discard.trim_to),
                 protect_given=bool(self.config.discard.protect_given),
             )
             if trimmed:
-                self.ctx.logger.info("衣柜超出上限，已淘汰 %d 件：%s",
-                                     len(trimmed), "、".join(t.name for t in trimmed[:5]))
+                self.ctx.logger.info("衣柜容量清理完成")
 
             view = visibility.project(
                 outfit, reason=result.reason,
@@ -330,10 +369,9 @@ class WardrobePlugin(MaiBotPlugin):
                 private_pref=str(self.config.display.discreet_in_private),
             )
 
-            self.ctx.logger.info("已生成今日穿搭（尝试 %d 次）：%s",
-                                 result.attempts, "、".join(view.visible_names()[:6]))
+            self.ctx.logger.info("已生成今日穿搭（尝试 %d 次）", result.attempts)
             return {"ok": True, "view": view, "weather": weather,
-                    "reason": result.reason, "error": ""}
+                    "reason": view.reason, "error": ""}
 
     def _hard_overrides(self) -> list[str]:
         """只有**管理员下达**的干涉才是硬约束，生成时必须满足。
@@ -398,7 +436,7 @@ class WardrobePlugin(MaiBotPlugin):
         assert self._ledger is not None
         recorded: set[str] = set()
 
-        for slot, (_label, _multi, _required, is_discreet) in SLOTS.items():
+        for slot in SLOTS:
             value = outfit.get(slot)
             if not value:
                 continue
@@ -417,7 +455,7 @@ class WardrobePlugin(MaiBotPlugin):
                     item_id=item_id, name=name, slot=slot,
                     color=str(entry.get("color") or "").strip(),
                     detail=str(entry.get("detail") or "").strip(),
-                    is_discreet=is_discreet,
+                    is_discreet=visibility.is_sensitive_item(slot, entry),
                 )
 
     async def _compose_today(self, *, target: str, channel: str,
@@ -428,14 +466,17 @@ class WardrobePlugin(MaiBotPlugin):
         data = await self._today_outfit(channel=channel, force_new=force_new,
                                         instruction=instruction, decided_by=decided_by)
         weather: Weather = data["weather"]
-        if not data["ok"] or data["view"] is None:
-            text = report.format_degraded(data["error"] or "生成失败", weather.as_text())
+        if not data["ok"] or data["view"] is None or not (data["view"].slots or data["view"].discreet_count):
+            text = report.format_degraded(weather.as_text())
             self._enqueue(target, text=text)
             return False
 
         view = data["view"]
+        settings = self._privacy_settings()
         text = report.format_outfit(view, weather_text=weather.as_text())
         image = await self._today_card(view, weather) if self.config.display.show_card else ""
+        if settings != self._privacy_settings():
+            return False
         self._enqueue(target, text=text, image=image)
         return True
 
@@ -490,15 +531,16 @@ class WardrobePlugin(MaiBotPlugin):
         is_local_operator: bool = False,
         **kwargs: Any,
     ) -> tuple[bool, str, bool]:
-        del kwargs
         assert self._ledger is not None
+        if not stream_id or (kwargs.get("chat_id") and kwargs["chat_id"] != stream_id):
+            return False, "当前会话不可用", 2
         admin = self._command_allowed(
             group_id=group_id, platform=platform, user_id=user_id,
             is_local_operator=bool(is_local_operator),
         )
-        channel = visibility.detect_channel(
-            group_id=group_id, is_private=not bool(group_id),
-        )
+        channel = await self._show_channel(stream_id, {"group_id": group_id,
+                                                        "platform": platform, "user_id": user_id})
+        audience = self._chat_mode(channel)
         args = _split_args(text)
 
         # text 是整条消息（如 "/衣橱 衣柜"），第一个 token 是命令本身，要剥掉。
@@ -529,7 +571,7 @@ class WardrobePlugin(MaiBotPlugin):
                 if not slot_key:
                     self._enqueue(
                         stream_id,
-                        text=f"没有「{rest[0]}」这个类目。可用："
+                        text="未知类目。可用："
                              + "、".join(report.slot_label(k) for k in SLOTS),
                     )
                     await self._flush_outbox()
@@ -542,13 +584,7 @@ class WardrobePlugin(MaiBotPlugin):
             body = report.format_wardrobe(
                 items, total_limit=int(self.config.discard.max_items),
                 slot=slot_key, page=page,
-                # 必须走 resolve_mode_scoped 才应用分渠道设置；
-                # 只用 resolve_mode 会在总开关 auto 时忽略 hidden/count 收窄。
-                discreet=visibility.resolve_mode_scoped(
-                    self.config.display.discreet_display, channel,  # type: ignore[arg-type]
-                    group_pref=str(self.config.display.discreet_in_group),
-                    private_pref=str(self.config.display.discreet_in_private),
-                ),
+                discreet=audience,
             )
             self._enqueue(stream_id, text=body)
             await self._flush_outbox()
@@ -592,9 +628,9 @@ class WardrobePlugin(MaiBotPlugin):
             cleared = self._ledger.clear_outfit()
             tail = ("今天那身已作废，发 /衣橱 会按新要求重搭。"
                     if cleared else "下次 /衣橱 会按新要求搭。")
-            self._enqueue(stream_id,
-                          text=f"📝 已记下：{instruction}。{tail}"
-                               "这条是硬要求，麦麦换装时必须遵守。")
+            receipt = (f"📝 已记下：{instruction}。{tail}" if audience == "full"
+                       else "📝 穿衣要求已保存，下次搭配时生效。")
+            self._enqueue(stream_id, text=receipt)
             await self._flush_outbox()
             return True, "干涉已设置", 2
 
@@ -602,36 +638,32 @@ class WardrobePlugin(MaiBotPlugin):
             n = self._ledger.clear_overrides()
             cleared = self._ledger.clear_outfit() if n else False
             tail = "今天那身已作废，下次 /衣橱 重新搭。" if cleared else ""
-            self._enqueue(stream_id, text=f"🧹 已清除 {n} 条干涉。{tail}")
+            self._enqueue(stream_id, text=f"🧹 已清除 {n} 条干涉。{tail}" if audience == "full"
+                          else "🧹 已处理清除要求。")
             await self._flush_outbox()
             return True, "已清除", 2
 
         if sub in {"丢", "discard"}:
             key = " ".join(rest).strip()
-            return await self._discard(stream_id=stream_id, key=key, admin=True)
+            return await self._discard(stream_id=stream_id, key=key, admin=True, audience=audience)
 
-        if sub in {"批准", "approve"}:
-            pending = self._ledger.pop_pending(" ".join(rest).strip())
-            if not pending:
-                self._enqueue(stream_id, text="✅ 没有对应的待批准请求。")
-                await self._flush_outbox()
-                return False, "无待批准", 2
+        if sub in {"批准", "approve", "驳回", "reject"}:
+            key = " ".join(rest).strip()
+            approve = sub in {"批准", "approve"}
             names = []
-            for row in pending:
-                if self._ledger.delete_item(str(row["item_id"])):
-                    names.append(str(row["item_name"]))
-            self._enqueue(stream_id, text=f"🗑 已丢掉：{'、'.join(names)}")
+            for row in self._visible_pending(audience):
+                if key and row["item_id"] != key:
+                    continue
+                if self._ledger.pop_pending(row["item_id"]):
+                    if not approve or self._ledger.delete_item(row["item_id"]):
+                        names.append(row["item_name"])
+            receipt = ("已批准" if approve else "已驳回") if names else "没有对应的待批准请求"
+            self._enqueue(stream_id, text=receipt + ("：" + "、".join(names) if names else "。"))
             await self._flush_outbox()
-            return True, "已批准", 2
-
-        if sub in {"驳回", "reject"}:
-            pending = self._ledger.pop_pending(" ".join(rest).strip())
-            self._enqueue(stream_id, text=f"↩️ 已驳回 {len(pending)} 条丢弃请求。")
-            await self._flush_outbox()
-            return True, "已驳回", 2
+            return bool(names), receipt, 2
 
         if sub in {"待批", "pending"}:
-            self._enqueue(stream_id, text=report.format_pending(self._ledger.list_pending()))
+            self._enqueue(stream_id, text=report.format_pending(self._visible_pending(audience)))
             await self._flush_outbox()
             return True, "待批准列表", 2
 
@@ -648,14 +680,15 @@ class WardrobePlugin(MaiBotPlugin):
             existed = self._ledger.get_item(item_id) is not None
             self._ledger.upsert_item(
                 item_id=item_id, name=desc, slot=gift_slot,
-                color="", source="given",
+                color="", source="given", is_discreet=visibility.is_sensitive_item(
+                    gift_slot, {"name": desc, "source": "given"}),
                 # 收下礼物本身**不算穿过**：新建时记 0 次
                 initial_wear=0 if not existed else None,
             )
             label = SLOTS.get(gift_slot, (gift_slot,))[0]
             tail = "（之前就有这件，次数不变）" if existed else "（还没穿过，穿一次才会计数）"
-            self._enqueue(stream_id,
-                          text=f"🎁 收下了：{desc}（{label}），已经挂进衣柜{tail}。")
+            self._enqueue(stream_id, text=f"🎁 收下了：{desc}（{label}），已经挂进衣柜{tail}。"
+                          if audience == "full" else "🎁 礼物已收下。")
             await self._flush_outbox()
             return True, "已赠送", 2
 
@@ -673,7 +706,19 @@ class WardrobePlugin(MaiBotPlugin):
         await self._flush_outbox()
         return False, "未知子命令", 2
 
-    async def _discard(self, *, stream_id: str, key: str, admin: bool) -> tuple[bool, str, int]:
+    def _visible_pending(self, audience: str) -> list[dict[str, str]]:
+        assert self._ledger is not None
+        rows = []
+        for pending in self._ledger.list_pending():
+            item = self._ledger.get_item(pending["item_id"])
+            if item is None or (audience != "full" and visibility.is_sensitive_item(item.slot, item)):
+                continue
+            label = item.name if audience == "full" else visibility.safe_item_fields(item.slot, item)["name"]
+            rows.append({"item_id": item.id, "item_name": label})
+        return rows
+
+    async def _discard(self, *, stream_id: str, key: str, admin: bool,
+                       audience: str) -> tuple[bool, str, int]:
         """丢弃一件。按配置决定是直接丢还是等批准。"""
 
         assert self._ledger is not None
@@ -682,19 +727,20 @@ class WardrobePlugin(MaiBotPlugin):
             await self._flush_outbox()
             return False, "缺少目标", 2
 
-        item = self._find_item(key)
+        item = self._find_item(key, audience)
         if item is None:
-            self._enqueue(stream_id, text=f"🔍 衣柜里找不到「{key}」。")
+            self._enqueue(stream_id, text="🔍 衣柜里找不到对应的可见单品。")
             await self._flush_outbox()
             return False, "未找到", 2
 
         mode = self.config.discard.mode
+        label = item.name if audience == "full" else visibility.safe_item_fields(item.slot, item)["name"]
         if item.signature and self.config.discard.protect_signature:
-            self._enqueue(stream_id, text=f"⭐ 「{item.name}」是标志性单品，不能丢。")
+            self._enqueue(stream_id, text=f"⭐ 「{label}」是标志性单品，不能丢。")
             await self._flush_outbox()
             return False, "受保护", 2
         if item.source == "given" and self.config.discard.protect_given and not admin:
-            self._enqueue(stream_id, text=f"🎁 「{item.name}」是主人送的，要管理员同意才能丢。")
+            self._enqueue(stream_id, text=f"🎁 「{label}」是主人送的，要管理员同意才能丢。")
             await self._flush_outbox()
             return False, "受保护", 2
 
@@ -707,35 +753,38 @@ class WardrobePlugin(MaiBotPlugin):
             self._ledger.add_pending_discard(item_id=item.id, item_name=item.name,
                                              requested_by="mai")
             self._enqueue(stream_id, text=(
-                f"「{item.name}」好像很久没穿了，想丢掉。\n"
+                f"「{label}」好像很久没穿了，想丢掉。\n"
                 f"等主人点头（/衣橱 批准 {item.id}）"
             ))
             await self._flush_outbox()
             return True, "待批准", 2
 
         self._ledger.delete_item(item.id)
-        self._enqueue(stream_id, text=f"🗑 已丢掉「{item.name}」。")
+        self._enqueue(stream_id, text=f"🗑 已丢掉「{label}」。")
         await self._flush_outbox()
         return True, "已丢弃", 2
 
-    def _find_item(self, key: str) -> Item | None:
+    def _find_item(self, key: str, audience: str) -> Item | None:
         assert self._ledger is not None
         text = key.strip()
-        direct = self._ledger.get_item(text)
-        if direct is not None:
-            return direct
+        choices = []
         for item in self._ledger.list_items():
-            if item.name == text:
+            if audience != "full" and visibility.is_sensitive_item(item.slot, item):
+                continue
+            if text == item.id:
                 return item
-        for item in self._ledger.list_items():
-            if text in item.name:
-                return item
-        return None
+            label = item.name if audience == "full" else visibility.safe_item_fields(item.slot, item)["name"]
+            choices.append((item, label))
+        exact = [item for item, label in choices if text == label]
+        matches = exact or [item for item, label in choices if text in label]
+        return matches[0] if len(matches) == 1 else None
 
     # ────────── LLM 工具 ──────────
 
     async def _show_channel(self, stream_id: str, context: dict[str, Any]) -> visibility.Channel:
-        if context.get("group_id"):
+        if not stream_id or (context.get("chat_id") and context["chat_id"] != stream_id):
+            return "unknown"
+        if str(context.get("group_id") or "").strip():
             return "group"
         user_id = str(context.get("user_id") or "").strip()
         platform = str(context.get("platform") or "").strip()
@@ -776,21 +825,16 @@ class WardrobePlugin(MaiBotPlugin):
             self.ctx.logger.warning("读取今日穿搭失败：%s", type(exc).__name__)
             data = {}
         view = data.get("view")
-        if view is None:
+        if view is None or not (view.slots or view.discreet_count):
             return {"success": False, "error": "今天暂时没有可展示的穿搭，请如实告知。"}
-
-        # 已确认的群聊和私聊按管理员配置展示；未知会话不允许展示贴身层。
-        # 自由文本可能复述贴身层信息，受限展示只取公开单品本身。
-        if channel == "unknown" or view.effective_mode != "full":
-            mode = "off" if channel == "unknown" else view.effective_mode
-            view = replace(view, effective_mode=mode, discreet_items=[],
-                           discreet_count=view.discreet_count if mode == "count" else 0,
-                           slots=_public_slots(view), reason="", styling={})
         weather = data["weather"]
         summary = report.format_outfit(view, weather_text=weather.as_text())
         if show_card is True and self.config.display.show_card:
+            settings = self._privacy_settings()
             try:
                 image = await self._today_card(view, weather)
+                if settings != self._privacy_settings():
+                    return {"success": False, "error": "展示设置已更新，请重新查看。"}
                 if image:
                     receipt = await self.ctx.send.image(
                         image, target, return_details=True, storage_message=False,
@@ -801,6 +845,8 @@ class WardrobePlugin(MaiBotPlugin):
                                 "stop_after_execution": True}
             except Exception as exc:
                 self.ctx.logger.warning("穿搭图未确认送达：%s", type(exc).__name__)
+            if settings != self._privacy_settings():
+                return {"success": False, "error": "展示设置已更新，请重新查看。"}
             summary = "图片未确认送达，请用下面的穿搭文字回答。\n" + summary
         # 文字交给当前对话的模型回复；插件自己不再发一份。
         return {"success": True, "content": summary}
@@ -825,7 +871,9 @@ class WardrobePlugin(MaiBotPlugin):
         stream_id = str(kwargs.get("stream_id") or "").strip()
         group_id = str(kwargs.get("group_id") or "").strip()
         user_id = str(kwargs.get("user_id") or "").strip()
-        channel = visibility.detect_channel(group_id=group_id, is_private=not bool(group_id))
+        if not stream_id or (kwargs.get("chat_id") and kwargs["chat_id"] != stream_id):
+            return {"success": False, "content": "当前会话不可用。"}
+        channel = await self._show_channel(stream_id, kwargs)
         # 写操作需要权限：群白名单或私聊白名单；本地操作员放行
         if not self._ai_write_allowed(group_id=group_id, user_id=user_id,
                                     platform=str(kwargs.get("platform") or ""),
@@ -851,17 +899,12 @@ class WardrobePlugin(MaiBotPlugin):
     async def tool_list(self, **kwargs: Any) -> dict[str, Any]:
         assert self._ledger is not None
         items = self._ledger.list_items()
-        group_id = str(kwargs.get("group_id") or "").strip()
-        channel = visibility.detect_channel(group_id=group_id, is_private=not bool(group_id))
+        stream_id = str(kwargs.get("stream_id") or "").strip()
+        channel = await self._show_channel(stream_id, kwargs)
         return {"success": True,
                 "content": report.format_wardrobe(
                     items, total_limit=int(self.config.discard.max_items),
-                    # 同 /衣橱 衣柜：走 scoped 版本才应用分渠道设置。
-                    discreet=visibility.resolve_mode_scoped(
-                        self.config.display.discreet_display, channel,  # type: ignore[arg-type]
-                        group_pref=str(self.config.display.discreet_in_group),
-                        private_pref=str(self.config.display.discreet_in_private),
-                    ),
+                    discreet=self._chat_mode(channel),
                 )}
 
     @Tool(
@@ -881,13 +924,16 @@ class WardrobePlugin(MaiBotPlugin):
     )
     async def tool_discard(self, target: str = "", **kwargs: Any) -> dict[str, Any]:
         stream_id = str(kwargs.get("stream_id") or "").strip()
+        if not stream_id or (kwargs.get("chat_id") and kwargs["chat_id"] != stream_id):
+            return {"success": False, "content": "当前会话不可用。"}
+        channel = await self._show_channel(stream_id, kwargs)
         group_id = str(kwargs.get("group_id") or "").strip()
         user_id = str(kwargs.get("user_id") or "").strip()
         admin = self._ai_write_allowed(group_id=group_id, user_id=user_id,
                                      platform=str(kwargs.get("platform") or ""),
                                      is_local_operator=bool(kwargs.get("is_local_operator")))
         ok, reason, _priority = await self._discard(
-            stream_id=stream_id, key=str(target or "").strip(), admin=admin,
+            stream_id=stream_id, key=str(target or "").strip(), admin=admin, audience=self._chat_mode(channel),
         )
         return {"success": ok, "content": reason}
 
@@ -897,16 +943,27 @@ class WardrobePlugin(MaiBotPlugin):
     # public=False 表示不对外暴露给其它插件/模型；页面是本机渠道，
     # 但贴身层是否展示仍由配置的 discreet_display 决定，不新开出口。
 
-    def _webui_discreet_visible(self) -> bool:
-        """页面里是否展示贴身层明细。
+    def _webui_mode(self) -> str:
+        return webui_data.operator_mode(str(self.config.display.discreet_display))
 
-        页面运行在启动器（本机），按配置解析一次即可：
-        always / auto 视为可见，count_only / never 不可见。
-        这样后台把隐私层关掉时，页面也会同步隐藏。
-        """
+    def _webui_pending(self, mode: str) -> list[dict[str, Any]]:
+        assert self._ledger is not None
+        rows = self._ledger.desk_pending(())
+        if not rows or mode == "full":
+            return rows
+        return webui_data.pending_items(self._ledger.list_items(), rows, mode)
 
-        mode = str(self.config.display.discreet_display or "auto")
-        return mode in {"always", "auto"}
+    def _webui_failure(self, exc: Exception) -> dict[str, Any]:
+        feedback = {
+            "要求须为 1 至 500 个字", "规则参数有误", "请输入有效的本地截止时间",
+            "请使用本地截止时间", "请选择一条申请并指定批准或驳回",
+            "要求已变更或已失效，请刷新后再操作", "请选择要删除的要求",
+            "截止时间须晚于当前时间", "申请不可用或已处理", "这件单品已锁定，请先解锁",
+        }
+        if isinstance(exc, ValueError) and str(exc) in feedback:
+            return {"success": False, "error": str(exc)}
+        self.ctx.logger.warning("衣橱页面请求失败：%s", type(exc).__name__)
+        return {"success": False, "error": "衣橱请求未完成，请刷新后重试"}
 
     @API(name="webui_overview", description="衣橱总览：分类统计、穿着排行与今日穿搭", version="1", public=False)
     async def webui_overview(self, limit: int = 20, **kwargs: Any) -> dict[str, Any]:
@@ -915,7 +972,7 @@ class WardrobePlugin(MaiBotPlugin):
         del kwargs
         assert self._ledger is not None
         try:
-            visible = self._webui_discreet_visible()
+            mode = self._webui_mode()
             top_limit = webui_data.clamp_int(limit, default=20, low=5, high=60)
             today_raw = self._ledger.get_outfit()
             today_payload = dict(today_raw.payload) if today_raw is not None else None
@@ -924,16 +981,15 @@ class WardrobePlugin(MaiBotPlugin):
                 self._ledger.list_items(),
                 top_limit=top_limit,
                 max_items=int(self.config.discard.max_items),
-                pending=self._ledger.desk_pending(() if visible else DISCREET_SLOTS),
-                overrides=self._ledger.active_overrides() if visible else [],
+                pending=self._ledger.desk_pending(()),
+                overrides=self._ledger.active_overrides() if mode == "full" else [],
                 today_payload=today_payload,
                 today_weather=weather_text,
-                discreet_visible=visible,
+                mode=mode,
             )
             return {"success": True, "data": data}
         except Exception as exc:  # noqa: BLE001 - 页面数据失败不该影响插件运行
-            self.ctx.logger.warning("webui_overview 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     @API(name="webui_outfit", description="单日穿搭快照", version="1", public=False)
     async def webui_outfit(self, day: str = "", **kwargs: Any) -> dict[str, Any]:
@@ -949,172 +1005,34 @@ class WardrobePlugin(MaiBotPlugin):
                 dict(row.payload) if row is not None else None,
                 weather=str(row.weather) if row is not None else "",
                 decided_by=str(row.decided_by) if row is not None else "",
-                discreet_visible=self._webui_discreet_visible(),
+                mode=self._webui_mode(),
             )
             return {"success": True, "data": data}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_outfit 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     # ────────── 对外联动接口（其他插件可调用）──────────
 
-    # **硬编码**的对外白名单：只给这些槽位，不受 discreet_display 配置影响。
-    # 理由：生图需要知道「她看起来穿什么」，不需要知道内衣穿什么。
-    # 贴身层（bra/panties/base/intimate）对画面没有视觉价值，只有隐私风险。
-    _PUBLIC_API_SLOTS: ClassVar[frozenset[str]] = frozenset({
-        # 主穿搭
-        "top", "bottom", "onepiece", "set", "outer",
-        # 鞋袜
-        "socks", "shoes",
-        # 头面
-        "wig", "eyewear",
-        # 装饰
-        "jewelry", "accessory",
-        # 非人类部件与妆品
-        "implant", "cosmetics", "perfume",
-        # 携带物
-        "prop",
-    })
-
     @API(name="get_today_outfit",
-         description="只读今日穿搭，供其他插件（如生图）参考",
+         description="只读今日公开穿搭，供其他插件（如生图）参考",
          version="1", public=True)
     async def get_today_outfit(self, **kwargs: Any) -> dict[str, Any]:
-        """返回今日穿搭的公开视图。
+        """v1 只返回从公开衣物构造的视图，固定使用最严格的展示档位。
 
-        设计原则：
-        - **永不返回贴身层**，无论用户后台怎么配置
-        - 不写库、不触发模型调用、不发消息
-        - 今天没有穿搭时返回 ``available: False``，调用方自行降级
-        - 任何异常都返回 ``available: False``，绝不抛出
-
-        返回::
-
-            {
-              "success": True,
-              "result": {
-                "date": "2026-11-29",
-                "available": True,
-                "items": [
-                  {"slot": "onepiece", "label": "全身装",
-                   "name": "竹青暗纹交领褙子长裙",
-                   "color": "竹青", "hex": "#6f8f6a", "detail": "..."}
-                ],
-                "styling": {"hair": "...", "makeup": "...", "scent": "..."},
-                "palette": ["#6f8f6a", "#1e1e24"]
-              }
-            }
+        受配置「插件联动 → 允许他插件读取今日穿搭」控制。
+        用户关闭时返回 ``available: false``，与「今天没有穿搭」同样处理，
+        调用方无需区分。
         """
 
-        del kwargs
-
-        def empty(reason: str = "") -> dict[str, Any]:
-            return {"success": True, "result": {
-                "date": "", "available": False, "reason": reason,
-                "items": [], "styling": {}, "palette": [],
-            }}
-
         try:
-            if self._ledger is None:
-                return empty("衣柜尚未加载")
-
-            row = self._ledger.get_outfit()
-            if row is None:
-                return empty("今天还没有穿搭记录")
-
-            payload = dict(row.payload or {})
-            outfit = payload.get("outfit") or {}
-            styling_raw = payload.get("styling") or {}
-
-            # 先收集当天穿搭里所有**隐私层品名**，用于清理自由文本。
-            # 这是安全网：styling / detail 等自由字段可能提到它们。
-            private_names: set[str] = set()
-            for slot, value in outfit.items():
-                if slot not in DISCREET_SLOTS:
-                    continue
-                entries = value if isinstance(value, list) else [value]
-                for entry in entries:
-                    if isinstance(entry, dict):
-                        n = str(entry.get("name") or "").strip()
-                        if n:
-                            private_names.add(n)
-
-            items: list[dict[str, Any]] = []
-            for slot, value in outfit.items():
-                if slot not in self._PUBLIC_API_SLOTS:
-                    continue          # 隐私层与非衣物槽位一律跳过
-                entries = value if isinstance(value, list) else [value]
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    name = str(entry.get("name") or "").strip()
-                    if not name:
-                        continue
-                    color = str(entry.get("color") or "").strip()
-                    # detail 也是模型自由写的，同样可能提到隐私品名
-                    raw_detail = str(entry.get("detail") or "").strip()
-                    safe_detail = (
-                        visibility._scrub(raw_detail, private_names)[0]  # noqa: SLF001
-                        if raw_detail else ""
-                    )
-                    items.append({
-                        "slot": slot,
-                        "label": SLOTS.get(slot, (slot,))[0],
-                        "name": name,
-                        "color": color,
-                        "hex": cards.color_of(color) if color else "",
-                        "detail": safe_detail,
-                    })
-
-            if not items:
-                return empty("今日没有可公开展示的衣物")
-
-            # 妆造是模型自由写的自然语言，**可能提到贴身衣物**
-            # （比如「和那条蕾丝内裤同色的唇釉」）。即使 discreet_display=never，
-            # 这段自由文本也可能带出隐私品名，所以必须清理。
-            # 复用 visibility 里现成的清理函数，与聊天侧保持同一套规则。
-            styling = {
-                str(k): str(v).strip()
-                for k, v in styling_raw.items()
-                if str(v or "").strip()
-            }
-            styl_cleaned, styl_hit = visibility._scrub_styling(  # noqa: SLF001
-                styling, private_names,
-            )
-            styling = styl_cleaned
-
-            # 配色条：按槽位权重取，便于生图快速抓住色调
-            palette: list[str] = []
-            seen: set[str] = set()
-            for slot, _weight in cards._PALETTE_WEIGHT:
-                for it in items:
-                    if it["slot"] != slot or not it["hex"]:
-                        continue
-                    if it["hex"] in seen:
-                        continue
-                    seen.add(it["hex"])
-                    palette.append(it["hex"])
-                    if len(palette) >= 6:
-                        break
-                if len(palette) >= 6:
-                    break
-
-            return {"success": True, "result": {
-                "date": str(row.date or ""),
-                "available": True,
-                "reason": "",
-                "items": items,
-                "styling": styling,
-                "palette": palette,
-            }}
-        except Exception as exc:  # noqa: BLE001
-            # 对外接口绝不能抛异常给别的插件——静默降级
-            try:
-                self.ctx.logger.warning(
-                    "get_today_outfit 降级：%s: %s", type(exc).__name__, exc)
-            except Exception:  # noqa: BLE001
-                pass
-            return empty(f"{type(exc).__name__}")
+            link_cfg = getattr(self.config, "linkage", None)
+            if link_cfg is not None and not bool(getattr(link_cfg, "share_outfit", False)):
+                # 用户没开这个开关：对外一律当作无数据
+                return visibility.public_outfit_result()
+            row = self._ledger.get_outfit() if self._ledger is not None else None
+            return visibility.public_outfit_result(row)
+        except Exception:  # 宿主或旧数据异常使用与无可见记录相同的结果
+            return visibility.public_outfit_result()
 
     @API(name="webui_history", description="最近若干天的穿搭记录", version="1", public=False)
     async def webui_history(self, days: int = 14, **kwargs: Any) -> dict[str, Any]:
@@ -1124,15 +1042,15 @@ class WardrobePlugin(MaiBotPlugin):
         assert self._ledger is not None
         try:
             span = webui_data.clamp_int(days, default=14, low=3, high=90)
+            dates = webui_data.day_range(span)
             data = webui_data.build_history(
-                self._ledger.recent_outfits(limit=span),
+                self._ledger.recent_outfits(limit=span, since=dates[-1], through=dates[0]),
                 days=span,
-                discreet_visible=self._webui_discreet_visible(),
+                mode=self._webui_mode(),
             )
             return {"success": True, "data": data}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_history 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     # ────────── 衣橱管理页 ──────────
 
@@ -1152,7 +1070,7 @@ class WardrobePlugin(MaiBotPlugin):
         del kwargs
         assert self._ledger is not None
         try:
-            visible = self._webui_discreet_visible()
+            mode = self._webui_mode()
             items = (self._ledger.list_items() if not archived
                      else [*self._ledger.list_items(), *self._ledger.list_archived()])
             data = webui_manage.build_manage(
@@ -1163,19 +1081,25 @@ class WardrobePlugin(MaiBotPlugin):
                 only_favorite=bool(favorite),
                 include_archived=bool(archived),
                 page=int(page or 1),
-                discreet_visible=visible,
+                mode=mode,
                 pending=[],
                 overrides=[],
             )
             return {"success": True, "data": data}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_manage 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     def _webui_visible_item(self, item_id: str) -> Item | None:
         assert self._ledger is not None
-        item = self._ledger.get_item(str(item_id or ""))
-        if item and item.slot in DISCREET_SLOTS and not self._webui_discreet_visible():
+        key = str(item_id or "")
+        mode = self._webui_mode()
+        item = self._ledger.get_item(key)
+        if mode != "full" and item is None and key.startswith("web_"):
+            for candidate in [*self._ledger.list_items(), *self._ledger.list_archived()]:
+                if webui_data.visible_id(str(candidate.id), mode) == key:
+                    item = candidate
+                    break
+        if mode != "full" and item and visibility.is_sensitive_item(item.slot, item):
             return None
         return item
 
@@ -1189,12 +1113,15 @@ class WardrobePlugin(MaiBotPlugin):
             item = self._webui_visible_item(id)
             if item is None:
                 return {"success": False, "error": "没有这件单品"}
-            usages = self._ledger.outfits_using(str(item.name))
-            data = webui_manage.build_item_detail(item, usages=usages)
+            mode = self._webui_mode()
+            usages = self._ledger.outfits_using(
+                str(item.name), slot=item.slot, item_id=item.id,
+                allow_entry=None if mode == "full" else lambda slot, entry: not visibility.is_sensitive_item(slot, entry),
+            )
+            data = webui_manage.build_item_detail(item, usages=usages, mode=mode)
             return {"success": True, "data": data}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_item 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     @API(name="webui_home", description="管理首页的一行提示", version="1", public=False)
     async def webui_home(self, **kwargs: Any) -> dict[str, Any]:
@@ -1203,28 +1130,27 @@ class WardrobePlugin(MaiBotPlugin):
         del kwargs
         assert self._ledger is not None
         try:
-            visible = self._webui_discreet_visible()
+            mode = self._webui_mode()
             items = self._ledger.list_items()
             shown = [it for it in items
-                     if visible or str(it.slot) not in DISCREET_SLOTS]
+                     if mode == "full" or not visibility.is_sensitive_item(it.slot, it)]
             favorites = sum(1 for it in shown if bool(getattr(it, "signature", 0)))
             top = webui_data.build_overview(
                 items, top_limit=5,
                 max_items=int(self.config.discard.max_items),
-                discreet_visible=visible,
+                mode=mode,
             )["top"]
             data = webui_manage.build_home(
                 total=len(shown),
-                archived=sum(1 for it in self._ledger.list_archived() if visible or it.slot not in DISCREET_SLOTS),
+                archived=sum(1 for it in self._ledger.list_archived() if mode == "full" or not visibility.is_sensitive_item(it.slot, it)),
                 favorites=favorites,
-                pending_count=len(self._ledger.desk_pending(() if visible else DISCREET_SLOTS)),
-                override_count=len(self._ledger.active_override_rows()) if visible else 0,
+                pending_count=len(self._webui_pending(mode)),
+                override_count=len(self._ledger.active_override_rows()) if mode == "full" else 0,
                 top=top,
             )
             return {"success": True, "data": data}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_home 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     # ────────── 管理动作（写操作，必须管理员）──────────
 
@@ -1250,11 +1176,10 @@ class WardrobePlugin(MaiBotPlugin):
             if item is None:
                 return {"success": False, "error": "没有这件单品"}
             self._ledger.mark_signature(str(item.id), bool(value))
-            return {"success": True, "data": {"id": str(item.id), "favorite": bool(value),
+            return {"success": True, "data": {"id": webui_data.visible_id(str(item.id), self._webui_mode()), "favorite": bool(value),
                                               "message": ("已收藏" if value else "已取消收藏")}}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_set_favorite 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     @API(name="webui_set_locked", description="锁定/解锁一件单品", version="1", public=False)
     async def webui_set_locked(self, id: str = "", value: bool = True,
@@ -1275,11 +1200,10 @@ class WardrobePlugin(MaiBotPlugin):
             else:
                 locked.discard(str(item.id))
             self._ledger.set_meta("locked_ids", ",".join(sorted(locked)))
-            return {"success": True, "data": {"id": str(item.id), "locked": bool(value),
+            return {"success": True, "data": {"id": webui_data.visible_id(str(item.id), self._webui_mode()), "locked": bool(value),
                                               "message": "已锁定" if value else "已解锁"}}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_set_locked 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     def _locked_ids(self) -> list[str]:
         """当前被锁定的单品 ID。存在 meta 表，不占 items 字段。"""
@@ -1306,24 +1230,26 @@ class WardrobePlugin(MaiBotPlugin):
             if not ok:
                 return {"success": False, "error": "操作未生效"}
             return {"success": True, "data": {
-                "id": str(item.id), "archived": bool(archived),
+                "id": webui_data.visible_id(str(item.id), self._webui_mode()), "archived": bool(archived),
                 "message": "已归档（可恢复）" if archived else "已恢复到衣柜",
             }}
         except Exception as exc:  # noqa: BLE001
-            self.ctx.logger.warning("webui_toggle_archive 失败：%s: %s", type(exc).__name__, exc)
-            return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+            return self._webui_failure(exc)
 
     @API(name="webui_rules", description="查看穿衣要求和丢弃申请", version="1", public=False)
     async def webui_rules(self, **kwargs: Any) -> dict[str, Any]:
         if not self._webui_admin():
             return {"success": False, "error": "需要管理权限"}
         assert self._ledger is not None
-        visible = self._webui_discreet_visible()
-        return {"success": True, "data": {
-            "rules_visible": visible,
-            "rules": self._ledger.desk_rules() if visible else [],
-            "pending": self._ledger.desk_pending(() if visible else DISCREET_SLOTS),
-        }}
+        try:
+            mode = self._webui_mode()
+            return {"success": True, "data": {
+                "rules_visible": mode == "full",
+                "rules": self._ledger.desk_rules() if mode == "full" else [],
+                "pending": self._webui_pending(mode),
+            }}
+        except Exception as exc:
+            return self._webui_failure(exc)
 
     @API(name="webui_save_rule", description="新增或保存穿衣要求", version="1", public=False)
     async def webui_save_rule(self, instruction: str = "", strict: bool = True, id: int = 0,
@@ -1331,7 +1257,7 @@ class WardrobePlugin(MaiBotPlugin):
         assert self._ledger is not None
         try:
             async with self._lock:
-                if not self._webui_admin() or not self._webui_discreet_visible():
+                if not self._webui_admin() or self._webui_mode() != "full":
                     return {"success": False, "error": "当前无法管理穿衣要求"}
                 text = str(instruction or "").strip()
                 if not text or len(text) > 500:
@@ -1349,20 +1275,20 @@ class WardrobePlugin(MaiBotPlugin):
                     until = moment.isoformat(timespec="seconds")
                 self._ledger.change_rule(id, expected, (text, strict, until or None))
             return {"success": True, "data": {"message": "穿衣要求已保存"}}
-        except ValueError as exc:
-            return {"success": False, "error": str(exc)}
+        except Exception as exc:
+            return self._webui_failure(exc)
 
     @API(name="webui_delete_rule", description="删除单条穿衣要求", version="1", public=False)
     async def webui_delete_rule(self, id: int = 0, expected: str = "", **kwargs: Any) -> dict[str, Any]:
         assert self._ledger is not None
         try:
             async with self._lock:
-                if not self._webui_admin() or not self._webui_discreet_visible():
+                if not self._webui_admin() or self._webui_mode() != "full":
                     return {"success": False, "error": "当前无法管理穿衣要求"}
                 self._ledger.change_rule(id, expected, None)
             return {"success": True, "data": {"message": "要求已删除"}}
-        except ValueError as exc:
-            return {"success": False, "error": str(exc)}
+        except Exception as exc:
+            return self._webui_failure(exc)
     @API(name="webui_resolve_pending", description="批准或驳回一条待处理申请", version="1", public=False)
     async def webui_resolve_pending(self, request_id: int = 0, action: str = "",
                                     **kwargs: Any) -> dict[str, Any]:
@@ -1380,12 +1306,15 @@ class WardrobePlugin(MaiBotPlugin):
             rid = int(request_id or 0)
             if rid <= 0 or action not in {"approve", "reject"}:
                 raise ValueError("请选择一条申请并指定批准或驳回")
-            visible = self._webui_discreet_visible()
-            item = self._ledger.decide_pending(rid, action == "approve", () if visible else DISCREET_SLOTS)
+            mode = self._webui_mode()
+            item = self._ledger.decide_pending(
+                rid, action == "approve", (),
+                allow_item=None if mode == "full" else lambda slot, it: not visibility.is_sensitive_item(slot, it),
+            )
             msg = "已批准，单品已归档，可在衣柜恢复" if action == "approve" else "已驳回，单品保留在衣柜"
-            return {"success": True, "data": {"request_id": rid, "action": action, "message": msg, **item}}
-        except ValueError as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": True, "data": {"request_id": rid, "action": action, "message": msg, **(item if mode == "full" else {})}}
+        except Exception as exc:
+            return self._webui_failure(exc)
 
 
     # ────────── 工具权限 ──────────
@@ -1475,22 +1404,12 @@ def _build_weather(config: Any, source: "WeatherSource") -> "Weather":
     return source.get() if source is not None else Weather()
 
 
-def _public_slots(view: visibility.ViewOutfit) -> dict[str, Any]:
-    """公开卡片只取单品名和颜色，自由描述可能提及受限部位。"""
-    slots: dict[str, Any] = {}
-    for slot, value in view.slots.items():
-        if slot not in SLOTS or SLOTS[slot][3]:
-            continue
-        entries = value if isinstance(value, list) else [value]
-        public = [{"name": entry["name"], "color": entry.get("color", "")}
-                  for entry in entries if isinstance(entry, dict) and entry.get("name")]
-        if public:
-            slots[slot] = public if isinstance(value, list) else public[0]
-    return slots
-
-
 # 送礼时按名称推断槽位的关键词表（按顺序匹配，先命中先用）
 _GIFT_SLOT_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("内裤", "底裤", "三角裤", "安全裤"), "panties"),
+    (("文胸", "胸罩", "胸衣", "内衣", "乳贴"), "bra"),
+    (("打底衫", "打底背心", "衬裙", "贴身打底"), "base"),
+    (("私密穿戴", "贴身私物"), "intimate"),
     (("假发", "刘海", "发套"), "wig"),
     (("眼镜", "墨镜", "太阳镜", "镜框"), "eyewear"),
     (("连衣裙", "连身裙", "长裙", "汉服", "旗袍", "睡裙", "泳衣"), "onepiece"),
@@ -1500,8 +1419,6 @@ _GIFT_SLOT_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("下装", "裤", "半裙", "短裙", "百褶裙", "a字裙"), "bottom"),
     (("袜子", "丝袜", "长袜", "短袜"), "socks"),
     (("鞋", "靴", "单鞋", "凉鞋", "拖鞋"), "shoes"),
-    (("文胸", "胸罩", "胸衣", "内衣", "乳贴"), "bra"),
-    (("内裤", "底裤", "三角裤"), "panties"),
     (("香水",), "perfume"),
     (("口红", "唇釉", "眼影", "腮红", "粉底", "散粉"), "cosmetics"),
     (("项链", "耳环", "耳钉", "戒指", "手链", "手镯", "胸针", "项圈"), "jewelry"),

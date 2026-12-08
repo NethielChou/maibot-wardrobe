@@ -1,6 +1,6 @@
 """穿搭管理页接口回归，在临时衣柜中运行。"""
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 import json
 from pathlib import Path
 import sys
@@ -27,7 +27,7 @@ class DeskTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.ledger.close)
         self.plugin = WardrobePlugin()
         self.plugin._ledger = self.ledger
-        self.plugin._webui_discreet_visible = lambda: True
+        self.plugin._webui_mode = lambda: "full"
 
     async def rules(self):
         return (await self.plugin.webui_rules())["data"]["rules"]
@@ -68,7 +68,7 @@ class DeskTests(unittest.IsolatedAsyncioTestCase):
         private = self.request("私密明细", "bra")
         self.ledger.add_override(instruction="隐私原文",created_by="admin")
         r = (await self.rules())[0]
-        self.plugin._webui_discreet_visible = lambda: False
+        self.plugin._webui_mode = lambda: "off"
         view = (await self.plugin.webui_rules())["data"]
         self.assertFalse(view["rules_visible"])
         self.assertEqual(view["rules"],[])
@@ -88,6 +88,66 @@ class DeskTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.plugin.webui_resolve_pending(request_id=public,action="reject"))["success"])
         self.assertFalse(self.ledger.get_item("衬衫").archived)
 
+    async def test_hidden_rows_leave_all_web_queries_unchanged(self):
+        from types import SimpleNamespace
+        self.plugin._plugin_config_instance = SimpleNamespace(discard=SimpleNamespace(max_items=500))
+        self.plugin._webui_mode = lambda: "off"
+        today = date.today().isoformat()
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        self.ledger.upsert_item(item_id="a", slot="top", name="青衬衫", color="青",
+                                detail="昨天的贴身搭配手记")
+        public = {"name": "青衬衫", "color": "青", "detail": "昨天的贴身搭配手记"}
+        payload = {"outfit": {"top": public}, "reason": "昨天的贴身搭配手记"}
+        self.ledger.save_outfit(day=today, payload=payload, weather="晴")
+
+        async def responses():
+            results = []
+            for call in (self.plugin.webui_overview(), self.plugin.webui_outfit(day=yesterday),
+                         self.plugin.webui_history(), self.plugin.webui_manage(),
+                         self.plugin.webui_item(id="a"), self.plugin.webui_home(), self.plugin.webui_rules()):
+                result = await call
+                self.assertTrue(result["success"], result)
+                result["data"].pop("generated_at", None)
+                results.append(result["data"])
+            return results
+
+        before = await responses()
+        self.ledger.upsert_item(item_id="p", slot="bra", name="私密名称", color="独有色")
+        self.ledger.add_pending_discard(item_id="p", item_name="私密名称", requested_by="mai")
+        payload["outfit"]["bra"] = {"name": "私密名称"}
+        payload["reason"] = "换个说法的私密描述"
+        self.ledger.save_outfit(day=today, payload=payload, weather="晴")
+        # 昨天只有一件同名贴身品，不应计入公开衬衫的使用历史。
+        self.ledger.save_outfit(day=yesterday, payload={"outfit": {"bra": public},
+                                                       "reason": "私密名称"}, weather="晴")
+        after = await responses()
+        self.assertEqual(before, after)
+        encoded = json.dumps(after, ensure_ascii=False)
+        for raw in ("贴身搭配手记", "私密描述", "私密名称", "独有色"):
+            self.assertNotIn(raw, encoded)
+        self.assertEqual([use["date"] for use in after[4]["in_use"]], [today])
+        self.assertEqual(after[4]["in_use"][0]["reason"], "")
+        shown_id = after[3]["items"][0]["id"]
+        self.assertEqual((await self.plugin.webui_item(id=shown_id))["data"], after[4])
+
+        self.plugin._webui_mode = lambda: "count"
+        counted = await self.plugin.webui_overview()
+        self.assertEqual(counted["data"]["discreet"]["count"], 1)
+        self.assertEqual(counted["data"]["total"], 2)
+        self.assertNotIn("私密名称", json.dumps(counted, ensure_ascii=False))
+        self.plugin._webui_mode = lambda: "full"
+        self.assertIn("私密名称", json.dumps(await self.plugin.webui_overview(), ensure_ascii=False))
+
+    async def test_flagged_pending_is_protected_in_same_transaction(self):
+        self.ledger.upsert_item(item_id="flagged", slot="top", name="衬衫", color="白", is_discreet=True)
+        request = self.ledger.add_pending_discard(item_id="flagged", item_name="衬衫", requested_by="mai")
+        self.plugin._webui_mode = lambda: "off"
+        self.assertEqual((await self.plugin.webui_rules())["data"]["pending"], [])
+        wrong = await self.plugin.webui_resolve_pending(request_id=request, action="approve")
+        absent = await self.plugin.webui_resolve_pending(request_id=999, action="approve")
+        self.assertEqual(wrong, absent)
+        self.assertFalse(self.ledger.get_item("flagged").archived)
+
     async def test_locked_and_double_approval(self):
         rid=self.request("背心","top")
         self.ledger.set_meta("locked_ids","背心")
@@ -103,4 +163,3 @@ class DeskTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

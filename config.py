@@ -166,7 +166,7 @@ class DisplaySection(PluginConfigBase):
             "下面两项再按群聊/私聊分别收窄。\n"
             "auto = 按渠道各自决定（私聊明细、群聊件数）\n"
             "always = 允许显示明细（还受下面分渠道设置约束）\n"
-            "count_only = 任何地方都只说件数\n"
+            "count_only = 已确认渠道只说件数；无法确认渠道时完全隐藏\n"
             "never = 完全隐藏，连件数都不提（最高优先级，下面两项失效）"
         ),
         json_schema_extra={
@@ -323,6 +323,46 @@ class GenerationSection(PluginConfigBase):
     )
 
 
+
+class LinkageSection(PluginConfigBase):
+    """与其他插件的联动。
+
+    三个开关各自独立，**默认全部关闭**。
+    关闭时衣橱完全不访问其他插件，行为与之前版本一致。
+    """
+
+    __ui_label__ = "插件联动"
+    __ui_icon__ = "plug"
+
+    follow_mai_life: bool = Field(
+        default=False,
+        description=(
+            "读取「麦生活」插件的城市与时区，用来判断季节和查天气。"
+            "需要麦生活 v1.28.0 或更高版本；读不到时自动回落到下面「天气」里"
+            "手动配置的城市。"
+        ),
+        json_schema_extra={"label": "读取麦生活的位置"},
+    )
+    follow_mai_weave: bool = Field(
+        default=False,
+        description=(
+            "读取「麦织」插件的生活状态：当前所在地点、在做什么、是睡是醒、"
+            "体力和压力、以及它已经查好的天气。可以让她穿得贴合当前生活场景。"
+            "需要麦织 v0.13.5 或更高版本；读不到时自动回落。"
+        ),
+        json_schema_extra={"label": "读取麦织的生活状态"},
+    )
+    share_outfit: bool = Field(
+        default=False,
+        description=(
+            "允许其他插件（如麦生活的生图）读取今日穿搭。"
+            "**只给公开衣物**：主穿搭、鞋袜、饰品、假发眼镜、妆品、携带物；"
+            "内衣等贴身层永远不会出现在这个接口里，"
+            "也不给搭配手记等自由文本。"
+        ),
+        json_schema_extra={"label": "允许他插件读取今日穿搭"},
+    )
+
 class NotifySection(PluginConfigBase):
     """管理员。
 
@@ -377,4 +417,5 @@ class WardrobeConfig(PluginConfigBase):
     display: DisplaySection = Field(default_factory=DisplaySection)
     discard: DiscardSection = Field(default_factory=DiscardSection)
     generation: GenerationSection = Field(default_factory=GenerationSection)
+    linkage: LinkageSection = Field(default_factory=LinkageSection)
     notify: NotifySection = Field(default_factory=NotifySection)

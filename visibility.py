@@ -1,24 +1,13 @@
-"""隐私投影：**唯一出口**。
-
-任何要对外展示或喂给模型的内容，都必须先经过 `project()`。
-这样不可能漏——卡片、文字、模型摘要、工具返回、合并转发全都吃同一份投影结果。
-
-档位规则（配置项 `discreet_display`）：
-
-| 配置值 | 群聊 | 私聊 | 未知渠道 |
-|---|---|---|---|
-| auto        | 只报件数 | 显示明细 | **完全隐藏**（最保守） |
-| always      | 显示明细 | 显示明细 | 显示明细 |
-| count_only  | 只报件数 | 只报件数 | 只报件数 |
-| never       | 完全隐藏 | 完全隐藏 | 完全隐藏 |
-"""
+"""按接收方构造衣橱的聊天、图卡、库存及公开 API 视图。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Literal
 
-from .decision import DISCREET_SLOTS, SLOTS
+from .decision import DISCREET_SLOTS, SLOTS, STYLING
+from .wardrobe_palette import COLOR_HEX, PALETTE_WEIGHT
 
 DiscreetMode = Literal["auto", "always", "count_only", "never"]
 Channel = Literal["group", "private", "unknown"]
@@ -37,6 +26,8 @@ def detect_channel(*, group_id: str = "", is_private: bool = False) -> Channel:
 def resolve_mode(mode: DiscreetMode, channel: Channel) -> Literal["off", "count", "full"]:
     """配置档位 + 渠道 → 实际生效的三态（内部仍用 off/count/full）。"""
 
+    if channel not in {"group", "private"} or mode not in {"auto", "always", "count_only", "never"}:
+        return "off"
     if mode == "always":
         return "full"
     if mode == "count_only":
@@ -92,7 +83,7 @@ def resolve_mode_scoped(
 
     target = _PER_CHANNEL.get(str(pref or "follow"), None)
     if target is None:
-        return base
+        return base if pref == "follow" else "off"
 
     # 只能收窄：取两者中更保守的那个
     return target if _RANK[target] <= _RANK[base] else base
@@ -159,110 +150,164 @@ class ViewOutfit:
         return bool(self.styling)
 
 
-def project(
-    outfit: dict[str, Any],
-    *,
-    reason: str = "",
-    mode: DiscreetMode = "auto",
-    channel: Channel = "unknown",
-    styling: dict[str, str] | None = None,
-    group_pref: str = "follow",
-    private_pref: str = "follow",
-) -> ViewOutfit:
-    """把完整穿搭投影成可展示形态。所有出口都必须调用它。
+# 常量同时充当允许公开的槽位和展示词表。名称只用于选择已有词条；
+# detail、手记、规则及整段妆造文本都没有进入受限视图的路径。
+_PUBLIC_SHAPES = {
+    "top": ("针织开衫", "针织短袖衫", "针织衫", "毛衣", "衬衫", "卫衣", "T恤", "背心", "上衣"),
+    "bottom": ("百褶裙", "半身裙", "半裙", "短裙", "牛仔裤", "长裤", "短裤", "西裤"),
+    "outer": ("针织开衫", "开衫", "大衣", "风衣", "夹克", "西装外套", "羽绒服", "外套"),
+    "onepiece": ("连衣裙", "长裙", "旗袍", "褙子", "连体裤"),
+    "set": ("女仆套装", "西服套装", "运动套装", "汉服", "套装"),
+    "socks": ("连裤袜", "泡泡袜", "大腿袜", "过膝袜", "小腿袜", "长袜", "短袜", "丝袜"),
+    "shoes": ("玛丽珍鞋", "高跟鞋", "长靴", "短靴", "运动鞋", "绣花履", "皮鞋", "单鞋", "布鞋"),
+    "wig": ("双马尾", "马尾", "短发", "长发", "卷发", "假发"),
+    "eyewear": ("墨镜", "眼镜"), "jewelry": ("发簪", "项链", "耳环", "戒指", "手链"),
+    "accessory": ("围巾", "帽子", "腰带", "皮带", "手套", "领带", "项圈"),
+    "cosmetics": ("唇釉", "口红", "腮红", "眼影"), "perfume": ("香水",),
+    "implant": ("机械臂", "义肢", "义体"), "prop": ("雨伞", "长柄伞", "手提包", "书", "玩偶", "杯"),
+}
+_PRIVATE_NAMES = ("内裤", "底裤", "三角裤", "文胸", "胸罩", "胸衣", "乳贴", "内衣",
+                  "衬裤", "衬裙", "私密", "贴身层", "打底内搭", "打底背心", "打底衫",
+                  "安全裤", "打底裤", "裤衩", "亵衣", "亵裤")
 
-    妆造（`styling`）不是隐私层，任何档位都原样带出——它描述的是
-    「头发怎么弄的、化什么妆」，不涉及身体部位。但仍必须走本函数，
-    以保证「唯一出口」这条纪律不被打破。
 
-    隐私层支持**单件与多件混合**：``bra``/``panties``/``base`` 通常是单件
-    字典，``intimate`` 是多件列表。这里统一展开成逐件平铺，并按实际件数
-    计入 ``discreet_count``。
+def _value(item: Any, key: str, default: Any = "") -> Any:
+    return item.get(key, default) if isinstance(item, dict) else getattr(item, key, default)
 
-    每件 ``discreet_items`` 都会**补上 ``slot`` 字段**（原对象已有则不覆盖）。
-    下游因此可以直接按真实槽位查图标，不必再靠品名猜槽位——
-    ``report._discreet_slot()`` 那套关键词猜测是脆弱的，此字段替代它。
 
-    **受限渠道必须同时清理自由文本**：``reason`` 和 ``styling`` 是模型自由写的，
-    它完全可能把隐私层品名写进「为什么这么搭」（实测会写出
-    「因为今天穿了珍珠蕾丝内裤所以搭白衬衫」）。只清 ``discreet_items``
-    而放过 ``reason`` 等于门口锁了、窗户大开。
-    """
+def _shape(slot: str, name: str) -> str:
+    return next((shape for shape in _PUBLIC_SHAPES.get(slot, ())
+                 if name.casefold().endswith(shape.casefold())), "")
 
-    effective = resolve_mode_scoped(
-        mode, channel, group_pref=group_pref, private_pref=private_pref
-    )
 
-    discreet: list[dict[str, Any]] = []
-    discreet_names: set[str] = set()
-    for slot in DISCREET_SLOTS:
-        value = outfit.get(slot)
-        if not value:
+def is_sensitive_item(slot: str, item: Any) -> bool:
+    """保护明确标为敏感、旧版错分、或无法辅证归类的礼物。"""
+    if slot not in _PUBLIC_SHAPES or _value(item, "is_discreet", False):
+        return True
+    name = str(_value(item, "name") or "").strip()
+    if any(word in name for word in _PRIVATE_NAMES):
+        return True
+    return _value(item, "source") == "given" and not _shape(slot, name)
+
+
+def safe_item_fields(slot: str, item: Any) -> dict[str, str]:
+    """从可见单品选择受控展示名与色名。调用方先执行可见性检查。"""
+    shape = _shape(slot, str(_value(item, "name") or "").strip())
+    label = SLOTS[slot][0]
+    raw_color = _value(item, "color")
+    color = raw_color.strip() if isinstance(raw_color, str) else ""
+    if color not in COLOR_HEX:
+        stripped = color.removesuffix("色")
+        color = stripped if stripped in COLOR_HEX else ""
+    return {"name": shape or label, "color": color, "detail": ""}
+
+
+@dataclass(frozen=True)
+class InventoryRow:
+    slot: str
+    name: str
+    color: str
+    wear_count: int
+    last_worn: str
+    signature: bool
+
+
+def project_inventory(items: list[Any], effective: str) -> tuple[list[InventoryRow], int]:
+    rows: list[InventoryRow] = []
+    count = 0
+    for item in items:
+        slot = _value(item, "slot")
+        if slot not in _PUBLIC_SHAPES and slot not in DISCREET_SLOTS:
             continue
+        if effective != "full" and is_sensitive_item(slot, item):
+            count += effective == "count"
+            continue
+        fields = item if effective == "full" else safe_item_fields(slot, item)
+        rows.append(InventoryRow(slot, _value(fields, "name"), _value(fields, "color"),
+                                 _value(item, "wear_count", 0), _value(item, "last_worn"),
+                                 bool(_value(item, "signature", False))))
+    return rows, count
+
+
+def project_for_mode(
+    outfit: dict[str, Any], *, effective: str, channel: Channel = "unknown",
+    reason: str = "", styling: dict[str, str] | None = None,
+) -> ViewOutfit:
+    mode = effective if effective in {"count", "full"} else "off"
+    view = ViewOutfit(effective_mode=mode, channel=channel)
+    if not isinstance(outfit, dict):
+        return view
+    for slot in SLOTS:
+        if slot not in _PUBLIC_SHAPES and slot not in DISCREET_SLOTS:
+            continue
+        value = outfit.get(slot)
         entries = value if isinstance(value, list) else [value]
+        visible = []
         for entry in entries:
-            if isinstance(entry, dict) and entry.get("name"):
-                # 附加真实槽位；原对象自带 slot 时以其为准（防御下游误传）
-                discreet.append({"slot": slot, **entry} if "slot" not in entry else dict(entry))
-                discreet_names.add(str(entry.get("name") or "").strip())
-
-    visible = {k: v for k, v in outfit.items() if k not in DISCREET_SLOTS and v}
-    clean_styling = {
-        str(k): str(v).strip() for k, v in (styling or {}).items()
-        if str(v or "").strip()
-    }
-
-    # ── 受限渠道：清掉自由文本里的隐私品名 ──
-    # count / off 档都不该让「理由」或「妆造」把贴身物名字说出去。
-    # full 档是后台明确允许展示明细的，保留原文。
-    reason_out = reason
-    if effective != "full" and discreet_names:
-        reason_out, _ = _scrub(reason, discreet_names)
-        clean_styling, _ = _scrub_styling(clean_styling, discreet_names)
-
-    if effective == "off":
-        return ViewOutfit(slots=visible, effective_mode=effective, channel=channel,
-                          discreet_count=0, discreet_items=[], reason=reason_out,
-                          styling=clean_styling)
-    if effective == "count":
-        return ViewOutfit(slots=visible, effective_mode=effective, channel=channel,
-                          discreet_count=len(discreet), discreet_items=[], reason=reason_out,
-                          styling=clean_styling)
-    return ViewOutfit(slots=visible, effective_mode=effective, channel=channel,
-                      discreet_count=len(discreet), discreet_items=discreet, reason=reason,
-                      styling=clean_styling)
-
-
-# 受限渠道下，自由文本里出现隐私品名时替换成的占位词
-_REDACTED = "（略）"
-
-
-def _scrub(text: str, names: set[str]) -> tuple[str, bool]:
-    """把自由文本里出现的隐私层品名替换掉。
-
-    返回 (清理后的文本, 是否发生过替换)。
-    按名字长度降序替换，避免短名先命中把长名切碎。
-    """
-
-    out = str(text or "")
-    if not out or not names:
-        return out, False
-    hit = False
-    for name in sorted((n for n in names if n), key=len, reverse=True):
-        if name and name in out:
-            out = out.replace(name, _REDACTED)
-            hit = True
-    return out, hit
+            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+                continue
+            sensitive = is_sensitive_item(slot, entry)
+            if sensitive and mode != "full":
+                if mode == "count":
+                    view.discreet_count += 1
+                continue
+            if mode == "full":
+                fields = {key: entry[key] for key in ("name", "color", "detail")
+                          if isinstance(entry.get(key), str)}
+            else:
+                fields = safe_item_fields(slot, entry)
+            if sensitive:
+                view.discreet_items.append({**fields, "slot": slot})
+                view.discreet_count += 1
+            else:
+                visible.append(fields)
+        if visible:
+            view.slots[slot] = visible if SLOTS[slot][1] else visible[0]
+    if mode == "full":
+        view.reason = reason if isinstance(reason, str) else ""
+        if isinstance(styling, dict):
+            view.styling = {k: styling[k] for k in STYLING if isinstance(styling.get(k), str) and styling[k]}
+    else:
+        # 旧快照的妆造来自完整的生成上下文。给生图的描述只从可见实物重新构造。
+        wig = view.slots.get("wig")
+        if wig:
+            view.styling["hair"] = wig["name"]
+            if wig["color"]:
+                view.styling["hair_color"] = wig["color"]
+        makeup = view.slots.get("cosmetics") or []
+        if makeup:
+            view.styling["makeup"] = "、".join(it["color"] + it["name"] for it in makeup)
+    return view
 
 
-def _scrub_styling(styling: dict[str, str], names: set[str]) -> tuple[dict[str, str], bool]:
-    """妆造字段同样可能提到隐私品名（如「和那条蕾丝内裤同色」）。"""
+def project(
+    outfit: dict[str, Any], *, reason: str = "", mode: DiscreetMode = "auto",
+    channel: Channel = "unknown", styling: dict[str, str] | None = None,
+    group_pref: str = "follow", private_pref: str = "follow",
+) -> ViewOutfit:
+    effective = resolve_mode_scoped(mode, channel, group_pref=group_pref, private_pref=private_pref)
+    return project_for_mode(outfit, effective=effective, channel=channel, reason=reason, styling=styling)
 
-    out: dict[str, str] = {}
-    hit = False
-    for key, value in styling.items():
-        cleaned, changed = _scrub(value, names)
-        hit = hit or changed
-        if cleaned.strip():
-            out[key] = cleaned
-    return out, hit
+
+def public_outfit_result(row: Any = None) -> dict[str, Any]:
+    """把今日快照转换为兼容 v1 的固定公开响应。"""
+    result = {"date": "", "available": False, "reason": "暂无可展示的穿搭",
+              "items": [], "styling": {}, "palette": []}
+    payload = getattr(row, "payload", None)
+    day = getattr(row, "date", "")
+    try:
+        canonical_day = date.fromisoformat(day).isoformat() if isinstance(day, str) else ""
+    except ValueError:
+        canonical_day = ""
+    if canonical_day and day == canonical_day and isinstance(payload, dict):
+        view = project_for_mode(payload.get("outfit", {}), effective="off")
+        for slot, value in view.slots.items():
+            for item in value if isinstance(value, list) else [value]:
+                result["items"].append({"slot": slot, "label": SLOTS[slot][0], **item,
+                                        "hex": COLOR_HEX.get(item["color"], "")})
+        if result["items"]:
+            colors = (it["hex"] for slot, _ in PALETTE_WEIGHT for it in result["items"]
+                      if it["slot"] == slot and it["hex"])
+            result.update(date=canonical_day, available=True, reason="",
+                          styling=view.styling, palette=list(dict.fromkeys(colors))[:6])
+    return {"success": True, "result": result}

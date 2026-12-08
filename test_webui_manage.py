@@ -14,7 +14,7 @@ import tempfile
 import types
 from pathlib import Path
 
-HERE = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 _PKG = "mw_mng"
@@ -62,47 +62,47 @@ def main() -> int:
     print("=" * 66)
     print("A. 找得到：搜索与筛选")
     print("=" * 66)
-    d = webui_manage.build_manage(POOL, discreet_visible=False)
+    d = webui_manage.build_manage(POOL, mode="off")
     names = [x["name"] for x in d["items"]]
     chk("默认排除归档品", "已归档的旧鞋" not in names, str(names))
     chk("默认排除隐私层（panties 不出现）", "薄纱蕾丝内裤" not in names)
     chk("总数不含隐私与归档", d["total"] == 6, str(d["total"]))
 
     # 搜索
-    d = webui_manage.build_manage(POOL, query="青玉", discreet_visible=False)
+    d = webui_manage.build_manage(POOL, query="青玉", mode="full")
     chk("搜索「青玉」命中 2 条同名不同槽",
         len(d["items"]) == 2 and {x["slot"] for x in d["items"]} == {"jewelry", "accessory"},
         str([(x["name"], x["slot"]) for x in d["items"]]))
 
     # 按部位
-    d = webui_manage.build_manage(POOL, slot="top", discreet_visible=False)
+    d = webui_manage.build_manage(POOL, slot="top", mode="full")
     chk("按部位 top 只剩衬衫", [x["name"] for x in d["items"]] == ["白衬衫"])
 
     # 按颜色：默认是子串匹配（用户输「青」也想找到「藏青」），
     # 所以「藏青半身裙」被命中是正确的，不是 bug。
-    d = webui_manage.build_manage(POOL, color="青", discreet_visible=False)
+    d = webui_manage.build_manage(POOL, color="青", mode="full")
     got_names = [x["name"] for x in d["items"]]
     chk("按颜色「青」命中含青色的 3 条（子串匹配）",
         len(got_names) == 3 and "藏青半身裙" in got_names, str(got_names))
     # 精确颜色仍能区分
-    d = webui_manage.build_manage(POOL, color="藏青", discreet_visible=False)
+    d = webui_manage.build_manage(POOL, color="藏青", mode="full")
     chk("按「藏青」只命中半身裙",
         [x["name"] for x in d["items"]] == ["藏青半身裙"],
         str([x["name"] for x in d["items"]]))
 
     # 只看收藏
-    d = webui_manage.build_manage(POOL, only_favorite=True, discreet_visible=False)
+    d = webui_manage.build_manage(POOL, only_favorite=True, mode="full")
     chk("只看收藏只剩发簪", [x["name"] for x in d["items"]] == ["青玉雕花发簪"])
 
     # 含归档
-    d = webui_manage.build_manage(POOL, include_archived=True, discreet_visible=False)
+    d = webui_manage.build_manage(POOL, include_archived=True, mode="full")
     chk("含归档时能看到旧鞋", "已归档的旧鞋" in [x["name"] for x in d["items"]])
 
     print()
     print("=" * 66)
     print("B. 隐私：开启后贴身层才出现")
     print("=" * 66)
-    d = webui_manage.build_manage(POOL, discreet_visible=True)
+    d = webui_manage.build_manage(POOL, mode="full")
     chk("可见时出现内裤", "薄纱蕾丝内裤" in [x["name"] for x in d["items"]])
     chk("可见时总数 +1", d["total"] == 7, str(d["total"]))
 

@@ -15,7 +15,7 @@ import sys
 import types
 from pathlib import Path
 
-HERE = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 _PKG = "mw_fix"
@@ -68,18 +68,18 @@ def main() -> int:
 
     for label, obj in (
         ("overview(隐藏)", webui_data.build_overview([], today_payload=PAYLOAD,
-                                                   discreet_visible=False)),
+                                                   mode="off")),
         ("outfit(隐藏)", webui_data.build_outfit("2026-11-29", PAYLOAD,
-                                                discreet_visible=False)),
+                                                mode="off")),
         ("history(隐藏)", webui_data.build_history([Row()], days=7,
-                                                  discreet_visible=False)),
+                                                  mode="off")),
     ):
         blob = json.dumps(obj, ensure_ascii=False)
         leaked = [n for n in NAMES if n in blob]
         chk(f"{label} 无隐私品名", not leaked, f"泄漏={leaked}")
 
     # 可见时应当保留原文
-    vis = webui_data.build_overview([], today_payload=PAYLOAD, discreet_visible=True)
+    vis = webui_data.build_overview([], today_payload=PAYLOAD, mode="full")
     chk("可见时 reason 保留原文", vis["today"]["reason"] == PAYLOAD["reason"])
     chk("可见时 styling 保留原文",
         vis["today"]["styling"].get("scent") == PAYLOAD["styling"]["scent"])
@@ -87,8 +87,8 @@ def main() -> int:
     # 无隐私层时不该误伤
     plain = {"outfit": {"top": {"name": "白衬衫", "color": "白"}},
              "styling": {"hair": "马尾"}, "reason": "今天想去图书馆"}
-    d = webui_data.build_overview([], today_payload=plain, discreet_visible=False)
-    chk("无隐私层时不误伤 reason", d["today"]["reason"] == "今天想去图书馆",
+    d = webui_data.build_overview([], today_payload=plain, mode="off")
+    chk("即使当前未穿贴身衣物也不返回原始手记", d["today"]["reason"] != "今天想去图书馆",
         d["today"]["reason"])
 
     print()

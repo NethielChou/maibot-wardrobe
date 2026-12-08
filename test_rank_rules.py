@@ -12,7 +12,7 @@ import tempfile
 import types
 from pathlib import Path
 
-HERE = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 _PKG = "mw_rank"
@@ -49,7 +49,7 @@ def main() -> int:
     print("规则1：总览默认只显示前 5 件")
     print("=" * 66)
     many = [mk(i, f"衣服{i}", "top", wear=20 - i) for i in range(12)]
-    d = webui_data.build_overview(many, max_items=500, discreet_visible=False)
+    d = webui_data.build_overview(many, max_items=500, mode="off")
     chk("默认 top 只有 5 条", len(d["top"]) == 5, str(len(d["top"])))
     chk("count 未超 5", d.get("count", 5) <= 5, str(d.get("count")))
     chk("top_total 报出总条数 12", d.get("top_total") == 12, str(d.get("top_total")))
@@ -69,7 +69,7 @@ def main() -> int:
         mk(2, "刚收到的开衫", "outer", wear=0, source="given"),
         mk(3, "穿过的鞋子", "shoes", wear=3),
     ]
-    d = webui_data.build_overview(mix, max_items=500)
+    d = webui_data.build_overview(mix, max_items=500, mode="full")
     names = [x["name"] for x in d["top"]]
     chk("榜里没有零穿着的礼物", "刚收到的开衫" not in names, str(names))
     chk("榜里只有真正穿过的", set(names) == {"穿过的衬衫", "穿过的鞋子"}, str(names))
@@ -140,7 +140,7 @@ def main() -> int:
         mk(1, "在柜衬衫", "top", wear=9),
         mk(2, "已归档裙子", "bottom", wear=15, archived=1),
     ]
-    d = webui_data.build_overview(arch, max_items=500)
+    d = webui_data.build_overview(arch, max_items=500, mode="full")
     names = [x["name"] for x in d["top"]]
     chk("归档品不进榜", "已归档裙子" not in names, str(names))
 

@@ -20,6 +20,7 @@ from typing import Any
 from .cards import color_of, texture_of
 from .decision import DISCREET_SLOTS, SLOTS
 from .icons import normalize
+from .webui_data import inventory_item, pending_items
 
 SLOT_ORDER = list(SLOTS.keys())
 
@@ -515,7 +516,7 @@ def build_manage(
     include_archived: bool = False,
     page: int = 1,
     page_size: int = 30,
-    discreet_visible: bool = False,
+    mode: str = "off",
     pending: list[dict[str, Any]] | None = None,
     overrides: list[dict[str, Any]] | None = None,
     usage_lookup: Any = None,
@@ -532,10 +533,11 @@ def build_manage(
     color_key = str(color or "").strip()
 
     # 含归档的旧调用会传入 list_items + list_archived；稳定 ID 相同的记录只计一次。
+    discreet_visible = mode == "full"
     visible = {
-        str(it.id): it for it in items
-        if (include_archived or not bool(getattr(it, "archived", 0)))
-        and (discreet_visible or it.slot not in DISCREET_SLOTS)
+        str(it.id): it for raw in items
+        if (include_archived or not bool(getattr(raw, "archived", 0)))
+        and (it := inventory_item(raw, mode)) is not None
     }
     counts: Counter[str] = Counter()
     is_cabinet = slot_key.startswith("cabinet:")
@@ -601,7 +603,7 @@ def build_manage(
     slots_present.sort(key=lambda x: SLOT_ORDER.index(x["slot"])
                        if x["slot"] in SLOT_ORDER else 99)
 
-    pend = [p for p in (pending or []) if str(p.get("item_id", "")) in visible]
+    pend = [p for p in pending_items(items, pending or [], mode) if str(p.get("item_id", "")) in visible]
     # 干涉是无结构自由文本，无法按槽位投影；受限档不发送原文或条数。
     ovr = list(overrides or []) if discreet_visible else []
     fav_count = sum(bool(getattr(it, "signature", 0)) for it in visible.values())
@@ -640,10 +642,19 @@ def build_item_detail(
     item: Any,
     *,
     usages: list[dict[str, Any]] | None = None,
+    mode: str = "off",
 ) -> dict[str, Any]:
-    """单件详情，含「被哪些搭配使用」。"""
-
-    return _detail(item, usages)
+    """仅返回当前范围内的单品与历史摘要。"""
+    shown = inventory_item(item, mode)
+    if shown is None:
+        return {}
+    if mode != "full":
+        usages = [
+            {"date": row["date"], "slot": item.slot, "reason": "", "weather": row.get("weather", ""),
+             "decided_by": row.get("decided_by", "")}
+            for row in (usages or []) if row.get("slot") == item.slot
+        ]
+    return _detail(shown, usages)
 
 
 def build_home(

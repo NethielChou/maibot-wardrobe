@@ -14,7 +14,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-W = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+W = Path(__file__).resolve().parent
 
 # SDK 基类 MaiBotPlugin 提供的成员（@property 与公开方法）
 SDK_PROVIDED = {

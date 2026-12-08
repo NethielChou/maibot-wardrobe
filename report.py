@@ -10,7 +10,7 @@ from typing import Any
 
 from .decision import DISCREET_SLOTS, SLOTS, STYLING
 from .icons import item_icon, join_icons, slot_icon
-from .visibility import ViewOutfit
+from .visibility import ViewOutfit, project_inventory
 
 # 文字播报用的前缀符号（只用最稳的 emoji，避免生僻字变豆腐块）
 ICON = {
@@ -188,14 +188,12 @@ def format_wardrobe(items: list[Any], *, total_limit: int = 0,
         discreet: 隐私层处理 —— "full" 显示明细 / "count" 只报件数 / "off" 完全不提
     """
 
-    if not items:
+    items, hidden_count = project_inventory(items, discreet)
+    if not items and not hidden_count:
         return "衣柜还是空的～先去 /衣橱 穿一身吧"
 
     # 隐私层单独处理，绝不混进普通清单
     discreet_slots = set(DISCREET_SLOTS)
-    if discreet == "off":
-        items = [it for it in items if it.slot not in discreet_slots]
-    discreet_items = [it for it in items if it.slot in discreet_slots]
 
     grouped: dict[str, list[Any]] = {}
     for item in items:
@@ -206,11 +204,9 @@ def format_wardrobe(items: list[Any], *, total_limit: int = 0,
     # 指定了类目 → 展开明细（先按槽位过滤，避免把别的类目也列出来）
     if slot:
         if slot in discreet_slots and discreet != "full":
-            label = SLOTS.get(slot, (slot,))[0]
-            count = len([it for it in discreet_items if it.slot == slot])
-            if count == 0:
-                return f"衣柜里没有「{label}」这一类。"
-            return f"{ICON['discreet']} {label}：已穿 {count} 件 · 明细不展示"
+            if discreet == "count":
+                return f"{ICON['discreet']} 贴身层共 {hidden_count} 件（明细不展示）"
+            return "衣柜里没有可展示的这一类单品。"
 
         bucket = [it for it in items if it.slot == slot]
         if not bucket:
@@ -233,7 +229,7 @@ def format_wardrobe(items: list[Any], *, total_limit: int = 0,
         return "\n".join(lines)
 
     # 无 slot → 分类计数概览（一行一类 + 每类一个表情）
-    header = f"{ICON['wardrobe']} 衣柜一共 {len(items)} 件"
+    header = f"{ICON['wardrobe']} 衣柜一共 {len(items) + hidden_count} 件"
     if total_limit:
         header += f"（上限 {total_limit}）"
 
@@ -260,9 +256,9 @@ def format_wardrobe(items: list[Any], *, total_limit: int = 0,
             lines.append(f"{item_icon(it.name, it.slot)} {it.name}（{it.wear_count} 次）")
 
     # 隐私层单独一行，只报件数
-    if discreet == "count" and discreet_items:
+    if discreet == "count" and hidden_count:
         lines.append("")
-        lines.append(f"{ICON['discreet']} 贴身层 {len(discreet_items)} 件（明细不展示）")
+        lines.append(f"{ICON['discreet']} 贴身层 {hidden_count} 件（明细不展示）")
 
     # 提示怎么展开
     slots_with_items = [k for k in SLOTS if grouped.get(k) and
@@ -314,13 +310,13 @@ def format_pending(pending: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def format_degraded(reason: str, weather_text: str = "") -> str:
+def format_degraded(weather_text: str = "") -> str:
     """生成/渲染失败时的兜底文本。"""
 
     parts = []
     if weather_text:
         parts.append(f"{weather_icon(weather_text)} {weather_text}")
-    parts.append(f"😵 今天没能挑好衣服（{reason}），还穿着昨天那身。")
+    parts.append("😵 今天暂时没能挑好衣服，过会儿再试试吧。")
     return "\n".join(parts)
 
 

@@ -12,7 +12,7 @@ import sys
 import types
 from pathlib import Path
 
-HERE = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 _PKG = "mw_webui"
@@ -83,7 +83,7 @@ def main() -> int:
     d = webui_data.build_overview(ITEMS, top_limit=20, max_items=500,
                                   today_payload=TODAY_PAYLOAD,
                                   today_weather="杭州 · 冬 晴 8°C",
-                                  discreet_visible=True)
+                                  mode="full")
     chk("total == 9", d["total"] == 9, str(d["total"]))
     chk("分类里含 panties", any(c["slot"] == "panties" for c in d["categories"]))
     chk("分类里含 intimate", any(c["slot"] == "intimate" for c in d["categories"]))
@@ -97,11 +97,11 @@ def main() -> int:
     print("\n=== 2. 衣柜总览：隐藏隐私层 ===")
     d2 = webui_data.build_overview(ITEMS, top_limit=20, max_items=500,
                                    today_payload=TODAY_PAYLOAD,
-                                   today_weather="", discreet_visible=False)
+                                   today_weather="", mode="off")
     chk("分类里无 panties", not any(c["slot"] == "panties" for c in d2["categories"]))
     chk("分类里无 intimate", not any(c["slot"] == "intimate" for c in d2["categories"]))
     chk("discreet.visible == False", d2["discreet"]["visible"] is False)
-    chk("discreet.count == 2", d2["discreet"]["count"] == 2, str(d2["discreet"]["count"]))
+    chk("off 隐藏计数", d2["discreet"]["count"] == 0, str(d2["discreet"]["count"]))
     chk("排行里无隐私件", not any("内裤" in x["name"] for x in d2["top"]))
     chk("今日穿搭无隐私层行",
         not any(r["slot"] == "panties" for r in d2["today"]["rows"]))
@@ -109,7 +109,7 @@ def main() -> int:
     chk("整包 JSON 不含隐私品名", "蕾丝内裤" not in leaked and "吊带袜夹" not in leaked)
 
     print("\n=== 3. 排行排序与截断 ===")
-    d3 = webui_data.build_overview(ITEMS, top_limit=3, max_items=500, discreet_visible=False)
+    d3 = webui_data.build_overview(ITEMS, top_limit=3, max_items=500, mode="off")
     chk("取 3 条", len(d3["top"]) == 3, str(len(d3["top"])))
     chk("按穿着次数降序", [x["wear_count"] for x in d3["top"]] == [9, 7, 5],
         str([x["wear_count"] for x in d3["top"]]))
@@ -124,25 +124,25 @@ def main() -> int:
 
     print("\n=== 5. 单日穿搭 ===")
     o1 = webui_data.build_outfit("2026-11-28", TODAY_PAYLOAD,
-                                 weather="冬 晴", decided_by="admin", discreet_visible=False)
+                                 weather="冬 晴", decided_by="admin", mode="off")
     chk("available", o1["available"] is True)
     chk("day 正确", o1["day"] == "2026-11-28")
     chk("rows 无隐私层", not any(r["slot"] == "panties" for r in o1["rows"]))
-    chk("styling 带出", o1["styling"].get("hair") == "低双马尾")
-    chk("reason 带出", o1["reason"] == "今天想去图书馆")
+    chk("受限视图只使用批准的妆造标签", "scent" not in o1["styling"])
+    chk("手记原文不进入受限视图", o1["reason"] != "今天想去图书馆")
 
     o2 = webui_data.build_outfit("2026-11-01", None)
     chk("无记录时 available == False", o2["available"] is False)
 
     print("\n=== 6. 历史记录 ===")
-    h = webui_data.build_history(OUTFIT_ROWS, days=14, discreet_visible=False)
+    h = webui_data.build_history(OUTFIT_ROWS, days=14, mode="off")
     chk("count == 2", h["count"] == 2, str(h["count"]))
-    chk("第一天的隐私件被隐藏计数 > 0", h["entries"][0]["discreet_hidden"] >= 1,
+    chk("off 隐藏每日计数", h["entries"][0]["discreet_hidden"] == 0,
         str(h["entries"][0]["discreet_hidden"]))
     chk("names 不含隐私品名",
         all("蕾丝内裤" not in n for e in h["entries"] for n in e["names"]))
     chk("decided_by 带出", h["entries"][0]["decided_by"] == "admin")
-    h2 = webui_data.build_history(OUTFIT_ROWS, days=14, discreet_visible=True)
+    h2 = webui_data.build_history(OUTFIT_ROWS, days=14, mode="full")
     chk("可见时 names 含隐私件",
         any("蕾丝内裤" in n for e in h2["entries"] for n in e["names"]))
 

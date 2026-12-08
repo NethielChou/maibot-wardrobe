@@ -26,6 +26,7 @@ import html as html_lib
 from typing import Any
 
 from .visibility import ViewOutfit
+from .wardrobe_palette import COLOR_HEX, PALETTE_WEIGHT as _PALETTE_WEIGHT
 
 # 单张卡片的渲染预算（毫秒）。卡片是零外链静态页，正常 2~4 秒出图；
 # 给到 25s 是为了容下首次启动浏览器的冷启动，同时不让一张卡长期占住渲染槽位。
@@ -35,28 +36,6 @@ RENDER_TIMEOUT_MS = 25000
 CARD_WIDTH = 760
 _VIEWPORT = f'<meta name="viewport" content="width={CARD_WIDTH}, initial-scale=1.0">'
 
-# 色名 → 色值；生成时模型给的是中文颜色词，这里做受控映射
-COLOR_HEX = {
-    # 「白」用微暖米白，避免在浅色底上隐身；「透明」用于镜框/香水瓶
-    "白": "#f4f4f0", "米白": "#f1e7d6", "奶白": "#f7f0e2", "透明": "#e8eef2",
-    "黑": "#23232b", "灰": "#9aa0ab", "浅灰": "#c3c7ce", "银": "#d7dae2",
-    "藏青": "#2c3a55", "navy": "#2c3a55", "蓝": "#5a8fd6", "浅蓝": "#a8cdf0", "深蓝": "#2f4a7a",
-    "奶黄": "#f6e2a8", "黄": "#f2d24b", "米黄": "#f2e6c9", "驼": "#c8a37a", "卡其": "#c2b280",
-    "橘": "#f0a04b", "橙": "#f0873c", "樱粉": "#f7c6da", "粉": "#f4a9c4", "红": "#d9534f",
-    "酒红": "#8c2f39", "绿": "#7fb069", "墨绿": "#33544a", "紫": "#a98cd6", "浅紫": "#c9b8e8",
-    "金": "#d4b03c", "棕": "#8b5e3c", "咖啡": "#6f4e37",
-    # ── 国风／文学化颜色词（模型爱用，必须认得，否则全成灰块）──
-    "月白": "#e8eef0", "素白": "#f2f2ec", "玉白": "#eef0e4", "珍珠白": "#f5f1e6",
-    "墨黑": "#1e1e24", "墨灰": "#4a4c52", "黛色": "#3a3f4b", "黛": "#3a3f4b",
-    "竹青": "#6f8f6a", "青碧": "#5fa8a0", "青玉": "#9dc4b0", "松石绿": "#4a9e8f",
-    "松霜绿": "#8fb39a", "松绿": "#5e8b6a",
-    "烟青": "#718b87", "栗色": "#754a36", "珠白": "#f5f1e6",
-    "浅杏": "#f0d8bd", "杏": "#ecc79f", "藕荷": "#d8c4d8", "藕": "#e3cdd4",
-    "靛蓝": "#3f5a8c", "靛": "#3f5a8c", "群青": "#3b4f9e", "天青": "#a8cfd8",
-    "暗绯": "#a84b52", "绯": "#c95f68", "绛": "#7a2b33", "朱": "#c9433b",
-    "缃": "#e8c25e", "琥珀": "#c98a2e", "茶": "#8a6a4a", "褐": "#6b5340",
-    "檀": "#9c6b4a", "绛紫": "#5d3a5e", "烟": "#8d8f96",
-}
 FALLBACK_COLOR = "#cfcfd8"
 
 # ── 织物材质：按品名关键词叠加轻量 CSS 纹理（零图片、零 blur）──
@@ -74,18 +53,6 @@ _TEX_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tex-sheen",  ("皮革", "漆皮", "丝缎", "缎面", "绸缎", "丝绸", "金属", "镜面", "亮片", "皮质")),
     ("tex-tech",   ("义体", "核心", "仿生", "机械", "芯片", "关节", "脊椎", "骨骼", "魔导", "结晶", "符文")),
 )
-
-# ── 今日配色条：按槽位权重取色 ──
-# 权重越大越靠前；隐私层**绝不参与**（防止反推）
-_PALETTE_WEIGHT: tuple[tuple[str, float], ...] = (
-    ("onepiece", 3.0), ("set", 3.0),
-    ("top", 2.6), ("bottom", 2.6),
-    ("outer", 2.2),
-    ("shoes", 1.6), ("socks", 1.2),
-    ("wig", 1.5), ("eyewear", 0.8),
-    ("jewelry", 0.9), ("accessory", 0.7), ("prop", 0.5),
-)
-
 
 def _warn(ctx: Any, message: str) -> None:
     """渲染链路的日志兜底：ctx.logger 不可用时也不能让降级路径抛错。"""
@@ -665,7 +632,7 @@ async def render_png(ctx: Any, html: str, *, width: int = 800) -> str:
             render_timeout_ms=RENDER_TIMEOUT_MS,
         )
     except Exception as exc:  # noqa: BLE001 - 渲染失败不阻塞文本播报
-        _warn(ctx, f"卡片渲染失败，降级为纯文本：{type(exc).__name__}: {exc}")
+        _warn(ctx, f"卡片渲染失败，降级为纯文本：{type(exc).__name__}")
         return ""
     if isinstance(result, dict):
         image = str(result.get("image_base64") or "")

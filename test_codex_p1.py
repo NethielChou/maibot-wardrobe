@@ -110,7 +110,17 @@ def main() -> int:
        repr(v.reason))
     ok("群聊 auto：styling 已清理",
        not any(n in v.styling.get("scent", "") for n in NAMES), v.styling)
-    ok("群聊 auto：仍保留非隐私部分", "白衬衫" in v.reason, repr(v.reason))
+    ok("群聊 auto：只保留可见单品，不传原手记", v.reason == "" and "衬衫" in v.visible_names(), repr(v))
+
+    from mw_p1.cards import build_html
+
+    other = dict(OUTFIT)
+    other["top"] = dict(other["top"], detail="另一段内部备注")
+    other["panties"] = {"name": "另一件测试衣物"}
+    alt = project(other, reason="另一段手记", mode="auto", channel="group",
+                  styling={"scent": "另一种香调"})
+    ok("相同件数时，隐藏变化不影响聊天文本", format_outfit(v) == format_outfit(alt))
+    ok("相同件数时，隐藏变化不影响图片渲染输入", build_html(v) == build_html(alt))
 
     # count_only
     v2 = project(OUTFIT, reason=REASON, mode="count_only", channel="private", styling=STY)
@@ -126,13 +136,13 @@ def main() -> int:
     v4 = project(OUTFIT, reason=REASON, mode="always", channel="private", styling=STY)
     ok("full 档保留 reason 原文（允许展示）", v4.reason == REASON)
 
-    # 没有隐私层时不应误伤
+    # 无隐私记录的结果字段与同一受限视图一致
     plain = {"top": {"name": "白衬衫", "color": "白"}, "bottom": {"name": "黑裙", "color": "黑"},
              "shoes": {"name": "皮鞋", "color": "黑"}}
     v5 = project(plain, reason="今天想去图书馆", mode="auto", channel="group")
-    ok("无隐私层时 reason 不被改", v5.reason == "今天想去图书馆", repr(v5.reason))
+    ok("无隐私层时仍采用同一受限手记策略", v5.reason == "", repr(v5.reason))
 
-    # 长名优先替换：避免短名先命中把长名切碎
+    # 包含多种隐私名称的整段描述一律不进入受限视图
     trick = {
         "top": {"name": "T", "color": "白"}, "bottom": {"name": "裤", "color": "黑"},
         "shoes": {"name": "鞋", "color": "黑"},
@@ -140,7 +150,7 @@ def main() -> int:
         "intimate": [{"name": "蕾丝内裤", "color": "白"}],
     }
     v6 = project(trick, reason="穿了蕾丝内裤", mode="auto", channel="group")
-    ok("长名优先：蕾丝内裤整体被替换",
+    ok("受限视图无私密原文",
        "蕾丝内裤" not in v6.reason and "内裤" not in v6.reason, repr(v6.reason))
 
     print()

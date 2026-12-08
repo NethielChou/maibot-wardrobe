@@ -15,7 +15,7 @@ import sys
 import types
 from pathlib import Path
 
-W = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+W = Path(__file__).resolve().parent
 sys.path.insert(0, str(W.parent))
 
 _PKG = "mw_gate"

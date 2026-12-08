@@ -1,0 +1,23 @@
+name: Wardrobe privacy
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install maibot-plugin-sdk==2.23.0 Pillow
+      - name: Run registered handlers and regression scripts
+        shell: bash
+        run: |
+          set -eu
+          for script in test_*.py; do
+            python -B -X utf8 "$script"
+          done
+

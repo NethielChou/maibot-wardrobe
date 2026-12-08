@@ -21,7 +21,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
+
+from .visibility import is_sensitive_item
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -229,6 +231,10 @@ class Ledger:
         now = _now()
         today = _today()
         with self._tx() as conn:
+            if not is_discreet:
+                is_discreet = is_sensitive_item(slot, {"name": name, "source": source}) or bool(
+                    conn.execute("SELECT 1 FROM meta WHERE key=?", (self._privacy_key(slot, name),)).fetchone()
+                )
             row = conn.execute("SELECT id FROM items WHERE id = ?", (item_id,)).fetchone()
             if row is None:
                 if initial_wear is None:
@@ -246,9 +252,10 @@ class Ledger:
             else:
                 conn.execute(
                     "UPDATE items SET last_worn = ?, wear_count = wear_count + 1,"
-                    " name = ?, color = ?, detail = CASE WHEN ? <> '' THEN ? ELSE detail END"
+                    " name = ?, color = ?, detail = CASE WHEN ? <> '' THEN ? ELSE detail END,"
+                    " is_discreet = MAX(is_discreet, ?)"
                     " WHERE id = ?",
-                    (today, name, color, detail, detail, item_id),
+                    (today, name, color, detail, detail, int(is_discreet), item_id),
                 )
 
     def get_item(self, item_id: str) -> Item | None:
@@ -273,6 +280,12 @@ class Ledger:
 
     def delete_item(self, item_id: str) -> bool:
         with self._tx() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT name, slot, source, is_discreet FROM items WHERE id=?", (item_id,)).fetchone()
+            if row and is_sensitive_item(row["slot"], dict(row)):
+                # 老快照仍引用此单品。只保存分类记录的摘要键，随删除一起提交。
+                conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, '1')",
+                             (self._privacy_key(row["slot"], row["name"]),))
             cur = conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
             return cur.rowcount > 0
 
@@ -325,14 +338,15 @@ class Ledger:
         ).fetchone()
         return int(row["n"] if row else 0)
 
-    def outfits_using(self, item_name: str, *, limit: int = 20) -> list[dict[str, Any]]:
+    def outfits_using(self, item_name: str, *, slot: str = "", item_id: str = "", limit: int = 20,
+                     allow_entry: Callable[[str, Any], bool] | None = None) -> list[dict[str, Any]]:
         """哪些日期的穿搭用过这个品名的单品。
 
         设计单要求：动一件衣服之前，主人要知道它正被哪些搭配使用。
         名字是唯一跨 ``outfits.payload`` 与 ``items`` 的连接键
         （payload 里存的是快照，不含 item_id），所以按名字匹配。
 
-        只扫最近的若干条，避免全表 JSON 解析。
+        有快照 ID 时用 ID，旧快照按部位和名称关联。先筛可见记录，再限制条数。
         """
 
         target = str(item_name or "").strip()
@@ -340,21 +354,29 @@ class Ledger:
             return []
         rows = self._conn.execute(
             "SELECT date, payload, weather, decided_by FROM outfits"
-            " ORDER BY date DESC LIMIT 200"
-        ).fetchall()
+            " ORDER BY date DESC"
+        )
+        protected = self._protected_item_keys()
         hits: list[dict[str, Any]] = []
         for row in rows:
             try:
                 payload = json.loads(row["payload"] or "{}")
             except (ValueError, TypeError):
                 continue
+            payload = self._mark_snapshot(payload, protected)
             outfit = payload.get("outfit") or {}
             found_slot = ""
-            for slot, value in outfit.items():
+            for entry_slot, value in outfit.items():
+                if slot and entry_slot != slot:
+                    continue
                 entries = value if isinstance(value, list) else [value]
                 for entry in entries:
-                    if isinstance(entry, dict) and str(entry.get("name") or "").strip() == target:
-                        found_slot = slot
+                    if not isinstance(entry, dict) or (allow_entry and not allow_entry(entry_slot, entry)):
+                        continue
+                    ref = entry.get("item_id") or entry.get("id")
+                    matches = ref == item_id if ref and item_id else str(entry.get("name") or "").strip() == target
+                    if matches:
+                        found_slot = entry_slot
                         break
                 if found_slot:
                     break
@@ -417,6 +439,40 @@ class Ledger:
 
     # ────────── 穿搭 ──────────
 
+    @staticmethod
+    def _privacy_key(slot: str, name: str) -> str:
+        key = json.dumps([slot, name.strip()], ensure_ascii=False).encode("utf-8")
+        return "privacy_item:" + hashlib.sha256(key).hexdigest()
+
+    def _protected_item_keys(self) -> set[str]:
+        """旧版快照不带来源和敏感标记。相同槽位、名称的任一库存行受限即保护。"""
+        rows = self._conn.execute(
+            "SELECT slot, name, source, is_discreet FROM items WHERE is_discreet != 0 OR source = 'given'"
+        )
+        keys = {self._privacy_key(r["slot"], r["name"]) for r in rows if is_sensitive_item(r["slot"], dict(r))}
+        keys.update(row["key"] for row in self._conn.execute("SELECT key FROM meta WHERE key GLOB 'privacy_item:*'"))
+        return keys
+
+    @classmethod
+    def _mark_snapshot(cls, payload: Any, protected: set[str]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            return {}
+        if not isinstance(payload.get("outfit", {}), dict):
+            return {**payload, "outfit": {}}
+        if "outfit" not in payload:
+            return payload
+        if not protected:
+            return payload
+        outfit = {}
+        for slot, value in payload["outfit"].items():
+            marked = []
+            for entry in value if isinstance(value, list) else [value]:
+                if isinstance(entry, dict) and cls._privacy_key(slot, str(entry.get("name") or "")) in protected:
+                    entry = {**entry, "is_discreet": True}
+                marked.append(entry)
+            outfit[slot] = marked if isinstance(value, list) else marked[0]
+        return {**payload, "outfit": outfit}
+
     def get_outfit(self, day: str = "") -> Outfit | None:
         day = day or _today()
         row = self._conn.execute("SELECT * FROM outfits WHERE date = ?", (day,)).fetchone()
@@ -426,6 +482,7 @@ class Ledger:
             payload = json.loads(row["payload"])
         except ValueError:
             payload = {}
+        payload = self._mark_snapshot(payload, self._protected_item_keys())
         return Outfit(date=row["date"], payload=payload, weather=row["weather"],
                       decided_by=row["decided_by"], created_at=row["created_at"])
 
@@ -442,24 +499,29 @@ class Ledger:
             return cur.rowcount > 0
 
     def save_outfit(self, *, day: str, payload: dict[str, Any], weather: str,
-                    decided_by: str = "self") -> None:
+                    decided_by: str = "self") -> dict[str, Any]:
+        payload = self._mark_snapshot(payload, self._protected_item_keys())
         with self._tx() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO outfits (date, payload, weather, decided_by, created_at)"
                 " VALUES (?, ?, ?, ?, ?)",
                 (day, json.dumps(payload, ensure_ascii=False), weather, decided_by, _now()),
             )
+        return payload
 
-    def recent_outfits(self, limit: int = 7) -> list[Outfit]:
+    def recent_outfits(self, limit: int = 7, *, since: str = "", through: str = "9999-12-31") -> list[Outfit]:
         rows = self._conn.execute(
-            "SELECT * FROM outfits ORDER BY date DESC LIMIT ?", (limit,)
+            "SELECT * FROM outfits WHERE date BETWEEN ? AND ? ORDER BY date DESC LIMIT ?",
+            (since, through, limit),
         ).fetchall()
+        protected = self._protected_item_keys()
         out: list[Outfit] = []
         for row in rows:
             try:
                 payload = json.loads(row["payload"])
             except ValueError:
                 payload = {}
+            payload = self._mark_snapshot(payload, protected)
             out.append(Outfit(date=row["date"], payload=payload, weather=row["weather"],
                               decided_by=row["decided_by"], created_at=row["created_at"]))
         return out
@@ -571,14 +633,15 @@ class Ledger:
         )
         return [dict(row) for row in rows if row["slot"] not in hidden_slots]
 
-    def decide_pending(self, request_id: int, approve: bool, hidden_slots: tuple[str, ...]) -> dict[str, str]:
+    def decide_pending(self, request_id: int, approve: bool, hidden_slots: tuple[str, ...],
+                       allow_item: Callable[[str, Any], bool] | None = None) -> dict[str, str]:
         """Recheck visibility and protection under the same write lock as the decision."""
         _ensure_item_columns(self._conn)
         with self._tx() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT p.item_id,i.slot,i.name FROM pending_discard p JOIN items i "
+            row = conn.execute("SELECT p.item_id,i.slot,i.name,i.is_discreet,i.source,i.detail FROM pending_discard p JOIN items i "
                                "ON i.id=p.item_id WHERE p.id=?", (request_id,)).fetchone()
-            if row is None or row["slot"] in hidden_slots:
+            if row is None or row["slot"] in hidden_slots or (allow_item and not allow_item(row["slot"], dict(row))):
                 raise ValueError("申请不可用或已处理")
             if approve:
                 locked = conn.execute("SELECT value FROM meta WHERE key='locked_ids'").fetchone()

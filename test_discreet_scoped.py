@@ -16,7 +16,7 @@ import sys
 import types
 from pathlib import Path
 
-HERE = Path(r"D:\Agent\Agent Workspace\DSH\projects\maibot\artifacts\wardrobe\mai-wardrobe")
+HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 _PKG = "mw_scoped"
@@ -111,15 +111,14 @@ def main() -> int:
     print("=" * 66)
     print("E. 未知渠道：跟随总开关（不额外放行分渠道设置）")
     print("=" * 66)
-    # 原设计：always 时未知渠道也显示明细；auto 时未知渠道最保守。
-    # 分渠道设置**不影响**未知渠道——它是逃生通道，不能被放大。
+    # 未能核实渠道的调用固定 off。
     got = resolve_mode_scoped("always", "unknown", group_pref="detail",
                               private_pref="detail")
-    chk("always + unknown → full（原设计）", got == "full", got)
+    chk("always + unknown → off", got == "off", got)
 
     got = resolve_mode_scoped("always", "unknown", group_pref="hidden",
                               private_pref="hidden")
-    chk("always + unknown 设 hidden 也不受影响 → full", got == "full", got)
+    chk("always + unknown 设 hidden → off", got == "off", got)
 
     got = resolve_mode_scoped("auto", "unknown")
     chk("auto + unknown → off（最保守）", got == "off", got)
