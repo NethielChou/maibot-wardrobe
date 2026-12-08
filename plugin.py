@@ -1026,6 +1026,19 @@ class WardrobePlugin(MaiBotPlugin):
             outfit = payload.get("outfit") or {}
             styling_raw = payload.get("styling") or {}
 
+            # 先收集当天穿搭里所有**隐私层品名**，用于清理自由文本。
+            # 这是安全网：styling / detail 等自由字段可能提到它们。
+            private_names: set[str] = set()
+            for slot, value in outfit.items():
+                if slot not in DISCREET_SLOTS:
+                    continue
+                entries = value if isinstance(value, list) else [value]
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        n = str(entry.get("name") or "").strip()
+                        if n:
+                            private_names.add(n)
+
             items: list[dict[str, Any]] = []
             for slot, value in outfit.items():
                 if slot not in self._PUBLIC_API_SLOTS:
@@ -1038,24 +1051,37 @@ class WardrobePlugin(MaiBotPlugin):
                     if not name:
                         continue
                     color = str(entry.get("color") or "").strip()
+                    # detail 也是模型自由写的，同样可能提到隐私品名
+                    raw_detail = str(entry.get("detail") or "").strip()
+                    safe_detail = (
+                        visibility._scrub(raw_detail, private_names)[0]  # noqa: SLF001
+                        if raw_detail else ""
+                    )
                     items.append({
                         "slot": slot,
                         "label": SLOTS.get(slot, (slot,))[0],
                         "name": name,
                         "color": color,
                         "hex": cards.color_of(color) if color else "",
-                        "detail": str(entry.get("detail") or "").strip(),
+                        "detail": safe_detail,
                     })
 
             if not items:
                 return empty("今日没有可公开展示的衣物")
 
-            # 妆造是自然语言描述，不含隐私，原样给（生图很需要）
+            # 妆造是模型自由写的自然语言，**可能提到贴身衣物**
+            # （比如「和那条蕾丝内裤同色的唇釉」）。即使 discreet_display=never，
+            # 这段自由文本也可能带出隐私品名，所以必须清理。
+            # 复用 visibility 里现成的清理函数，与聊天侧保持同一套规则。
             styling = {
                 str(k): str(v).strip()
                 for k, v in styling_raw.items()
                 if str(v or "").strip()
             }
+            styl_cleaned, styl_hit = visibility._scrub_styling(  # noqa: SLF001
+                styling, private_names,
+            )
+            styling = styl_cleaned
 
             # 配色条：按槽位权重取，便于生图快速抓住色调
             palette: list[str] = []

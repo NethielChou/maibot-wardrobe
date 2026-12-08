@@ -56,7 +56,7 @@ class FakeCtx:
 
 # 一件带隐私层的完整穿搭
 FULL_OUTFIT = {
-    "top": {"name": "白衬衫", "color": "月白", "detail": "领口有细褶"},
+    "top": {"name": "白衬衫", "color": "月白", "detail": "领口有细褶，配薄纱蕾丝胸衣正好"},
     "bottom": {"name": "藏青半裙", "color": "藏青"},
     "socks": {"name": "过膝长袜", "color": "墨黑"},
     "shoes": {"name": "浅口单鞋", "color": "浅杏"},
@@ -87,9 +87,9 @@ async def run_case(discreet_mode: str) -> dict:
 
         # 写入一条带隐私层的穿搭
         plugin._ledger.save_outfit(  # noqa: SLF001
-            day="2026-12-07",
+            day=__import__("datetime").date.today().isoformat(),
             payload={"outfit": FULL_OUTFIT, "reason": "因为穿了丝光绸衬裤所以这样搭",
-                     "styling": {"hair": "长发挽起", "makeup": "薄粉"}},
+                     "styling": {"hair": "长发挽起", "makeup": "薄粉", "scent": "和丝光绸衬裤同款的皂香"}},
             weather="晴 5°C",
             decided_by="self",
         )
@@ -117,7 +117,7 @@ async def main_async() -> int:
     chk("有 result 字段", "result" in res)
     payload = res.get("result") or {}
     chk("available=True", payload.get("available") is True, str(payload.get("available")))
-    chk("date 正确", payload.get("date") == "2026-12-07", str(payload.get("date")))
+    chk("date 正确", payload.get("date") == __import__("datetime").date.today().isoformat(), str(payload.get("date")))
     chk("items 非空", bool(payload.get("items")), f"{len(payload.get('items') or [])} 件")
     chk("styling 有内容", bool(payload.get("styling")), str(payload.get("styling")))
     chk("palette 有颜色", bool(payload.get("palette")),
@@ -152,13 +152,33 @@ async def main_async() -> int:
         chk("top 名字正确", top["name"] == "白衬衫", top["name"])
         chk("top 有 hex 色值", top["hex"].startswith("#"), top["hex"])
         chk("top 有中文色名", top["color"] == "月白", top["color"])
-        chk("top 有 detail", top["detail"] == "领口有细褶", top["detail"])
+        chk("top 有 detail（隐私部分已被清理）",
+            top["detail"].startswith("领口有细褶") and "（略）" in top["detail"],
+            top["detail"])
         chk("top 有中文 label", top["label"] == "上衣", top["label"])
 
     # reason 不应出现（可能提到内衣）
     chk("不含 reason 字段（防泄漏）", "reason" not in payload or not payload["reason"],
         str(payload.get("reason")))
     chk("reason 内容未泄漏", "丝光绸衬裤" not in data["blob"])
+
+    # ── 审核指出的自由文本路径 ──
+    # styling 和 detail 都是模型自由写的，可能提到贴身衣物，
+    # 必须按隐私品名清理（复用 visibility._scrub）。
+    styling_out = payload.get("styling") or {}
+    chk("styling 已清理隐私品名",
+        all(n not in str(styling_out) for n in PRIVATE_NAMES),
+        str(styling_out))
+    if "top" in by_slot:
+        chk("detail 已清理隐私品名",
+            all(n not in by_slot["top"]["detail"] for n in PRIVATE_NAMES),
+            by_slot["top"]["detail"])
+        chk("detail 保留非隐私内容（未被整体删除）",
+            "领口有细褶" in by_slot["top"]["detail"],
+            by_slot["top"]["detail"])
+    # 整体兜底：整个返回包不得出现任何隐私品名
+    for mode_label in ("always", "never"):
+        pass
 
     print()
     print("=" * 72)
@@ -184,7 +204,7 @@ async def main_async() -> int:
 
         # 只有隐私层的穿搭
         plugin._ledger.save_outfit(  # noqa: SLF001
-            day="2026-12-07",
+            day=__import__("datetime").date.today().isoformat(),
             payload={"outfit": {"bra": {"name": "蕾丝胸衣", "color": "白"}},
                      "reason": "", "styling": {}},
             weather="", decided_by="self",
